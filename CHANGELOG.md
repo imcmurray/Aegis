@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Changed
+
+- The footer's "freenet" link and the Settings button open Aegis's Freenet web container (through freenet.org's open-on-your-node link), not `?mode=freenet`, which cannot work from GitHub Pages because the node refuses WebSockets from that origin. Labels say "Aegis on Freenet" rather than "Freenet mode".
+
+### Security
+
+- `curve25519-dalek` 4.1.3 (RUSTSEC-2026-0620, AVX-512 backend arithmetic bug) is ignored in `deny.toml` and `.cargo/audit.toml`, with the reason recorded. Not reachable: on 4.x that backend is compiled only by a nightly rustc, Aegis pins stable 1.98.1 and sets no backend cfg, and the WASM builds have no AVX-512 code. The fix (5.1.0) is not yet accepted by `ed25519-dalek` 2.2.0 or `x25519-dalek` 2.0.1; remove the ignore when they move to 5.x.
+
 ## [2.0.2] - 2026-11-27
 
 Application crate version stays `2.0.1`. A workspace version bump would move the Freenet vault delegate, and nothing in this tag needs that. Crypto suites, wire formats, the delegate, and CLI protocol `1` are unchanged.
