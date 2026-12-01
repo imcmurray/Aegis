@@ -1013,7 +1013,7 @@ function buildQrSvg(text: string): SVGSVGElement {
  */
 function mountLinkDeviceSection(body: HTMLElement, closeHooks: (() => void)[]) {
   if (!isFreenetMode()) {
-    body.append(el("p", { class: "hint", text: "Linking a device needs Freenet mode." }));
+    body.append(el("p", { class: "hint", text: "Linking a device needs Aegis on Freenet." }));
     return;
   }
   body.append(
@@ -3675,7 +3675,7 @@ function showSettingsModal(
   addSection(
     "link",
     "Link a device",
-    isFreenetMode() ? "One-time code" : "Needs Freenet mode",
+    isFreenetMode() ? "One-time code" : "Needs Aegis on Freenet",
     (body) => mountLinkDeviceSection(body, closeHooks),
   );
 
