@@ -8,6 +8,7 @@ use crate::crypto::{
 use crate::messages::{ErrorCode, VaultRequest, VaultResponse};
 use crate::recovery_v2::{
     decode_recovery_secret, encode_recovery_secret, unwrap_recovery, RecoveryWrapV2,
+    SECRET_RECOVERY_V2,
 };
 use crate::session_v2::{VaultSessionV2, SECRET_ENVELOPE_V2};
 use crate::types::Entry;
@@ -629,6 +630,454 @@ fn wrong_vault_id_and_stale_or_future_epoch_are_rejected() {
         "future-epoch kit must be rejected: {r:?}"
     );
     assert_eq!(live.durable_pairs(), after_live);
+}
+
+fn assert_not_current(r: &VaultResponse) {
+    match r {
+        VaultResponse::Error { code, message } => assert_eq!(
+            (*code, message.as_str()),
+            (
+                ErrorCode::InvalidRequest,
+                "this kit is no longer valid for this vault"
+            )
+        ),
+        other => panic!("expected the kit to be refused, got {other:?}"),
+    }
+}
+
+/// Import against the vault in `store`, assert refusal and no write.
+fn assert_refused(
+    store: &mut MemoryStore,
+    session: &mut Option<ActiveSession>,
+    kit: Vec<u8>,
+    secret: &str,
+) -> VaultResponse {
+    let before = store.durable_pairs();
+    let r = dispatch(
+        store,
+        session,
+        import_kit(kit, secret, PW2, Vec::new(), None),
+    );
+    assert_not_current(&r);
+    assert_eq!(store.durable_pairs(), before);
+    r
+}
+
+fn lock(store: &mut MemoryStore, session: &mut Option<ActiveSession>) {
+    dispatch(store, session, VaultRequest::Lock);
+    assert!(session.is_none());
+}
+
+fn unlock(store: &mut MemoryStore, session: &mut Option<ActiveSession>, pw: &str) {
+    let r = dispatch(
+        store,
+        session,
+        VaultRequest::Unlock {
+            passphrase: pw.into(),
+        },
+    );
+    assert!(matches!(r, VaultResponse::Unlocked { .. }), "{r:?}");
+}
+
+fn revoke(store: &mut MemoryStore, session: &mut Option<ActiveSession>) {
+    let r = dispatch(store, session, VaultRequest::RevokeRecoveryKey);
+    assert!(!matches!(r, VaultResponse::Error { .. }), "{r:?}");
+}
+
+/// Rotate keys; returns the newly minted recovery secret, if any.
+fn rotate(
+    store: &mut MemoryStore,
+    session: &mut Option<ActiveSession>,
+    recovery: Option<String>,
+) -> Option<String> {
+    match dispatch(
+        store,
+        session,
+        VaultRequest::RotateKeys {
+            passphrase: PW.into(),
+            recovery_key: recovery,
+        },
+    ) {
+        VaultResponse::Rotated {
+            recovery_secret, ..
+        } => recovery_secret,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn export_kit(store: &mut MemoryStore, session: &mut Option<ActiveSession>) -> Vec<u8> {
+    match dispatch(store, session, VaultRequest::ExportRecoveryKit) {
+        VaultResponse::RecoveryKey { kit, .. } => kit,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn accept(
+    store: &mut MemoryStore,
+    session: &mut Option<ActiveSession>,
+    kit: Vec<u8>,
+    secret: &str,
+    new_pw: &str,
+) {
+    let r = dispatch(
+        store,
+        session,
+        import_kit(kit, secret, new_pw, Vec::new(), None),
+    );
+    assert!(matches!(r, VaultResponse::Unlocked { .. }), "{r:?}");
+}
+
+#[test]
+fn revoked_kit_is_refused() {
+    let mut store = MemoryStore::default();
+    let mut session = unlocked_v2(&mut store);
+    let (secret, kit) = generate_kit(&mut store, &mut session);
+    revoke(&mut store, &mut session);
+    lock(&mut store, &mut session);
+    assert_refused(&mut store, &mut session, kit, &secret);
+    assert!(session.is_none());
+    unlock(&mut store, &mut session, PW);
+}
+
+#[test]
+fn existing_vault_accepts_only_the_current_kit() {
+    let mut store = MemoryStore::default();
+    let mut session = unlocked_v2(&mut store);
+    let ids = v2_ids(&session);
+    let (secret_a, kit_a) = generate_kit(&mut store, &mut session);
+    let (secret_b, kit_b) = generate_kit(&mut store, &mut session);
+    lock(&mut store, &mut session);
+    assert_refused(&mut store, &mut session, kit_a, &secret_a);
+    accept(&mut store, &mut session, kit_b, &secret_b, PW2);
+    assert_eq!(v2_ids(&session), ids);
+    lock(&mut store, &mut session);
+    unlock(&mut store, &mut session, PW2);
+}
+
+#[test]
+fn refusal_leaves_an_unlocked_session_usable() {
+    let mut store = MemoryStore::default();
+    let mut session = unlocked_v2(&mut store);
+    let ids = v2_ids(&session);
+    let (secret_a, kit_a) = generate_kit(&mut store, &mut session);
+    let _ = generate_kit(&mut store, &mut session);
+    assert_refused(&mut store, &mut session, kit_a, &secret_a);
+    assert_eq!(v2_ids(&session), ids);
+    let r = dispatch(
+        &mut store,
+        &mut session,
+        VaultRequest::ListSummaries { query: None },
+    );
+    assert!(matches!(r, VaultResponse::Summaries { .. }), "{r:?}");
+}
+
+#[test]
+fn kit_from_before_rotation_is_refused() {
+    let mut store = MemoryStore::default();
+    let mut session = unlocked_v2(&mut store);
+    let (secret, kit) = generate_kit(&mut store, &mut session);
+    assert!(rotate(&mut store, &mut session, None).is_some());
+    lock(&mut store, &mut session);
+    assert_refused(&mut store, &mut session, kit, &secret);
+}
+
+#[test]
+fn rotation_keeping_the_secret_accepts_only_the_new_kit_file() {
+    let mut store = MemoryStore::default();
+    let mut session = unlocked_v2(&mut store);
+    let (secret, old_kit) = generate_kit(&mut store, &mut session);
+    assert!(rotate(&mut store, &mut session, Some(secret.clone())).is_none());
+    let new_kit = export_kit(&mut store, &mut session);
+    assert_ne!(new_kit, old_kit);
+    lock(&mut store, &mut session);
+    assert_refused(&mut store, &mut session, old_kit, &secret);
+    accept(&mut store, &mut session, new_kit, &secret, PW2);
+}
+
+#[test]
+fn rotation_without_a_kit_creates_none() {
+    let mut store = MemoryStore::default();
+    let mut session = unlocked_v2(&mut store);
+    assert!(rotate(&mut store, &mut session, None).is_none());
+    assert!(!store.has(SECRET_RECOVERY_V2));
+}
+
+#[test]
+fn accepted_kit_stays_current() {
+    let mut store = MemoryStore::default();
+    let mut session = unlocked_v2(&mut store);
+    let (secret, kit) = generate_kit(&mut store, &mut session);
+    lock(&mut store, &mut session);
+    accept(&mut store, &mut session, kit.clone(), &secret, PW2);
+    lock(&mut store, &mut session);
+    accept(&mut store, &mut session, kit.clone(), &secret, PW);
+    assert_eq!(export_kit(&mut store, &mut session), kit);
+}
+
+#[test]
+fn empty_install_restores_with_a_replaced_kit_and_stores_it() {
+    let mut store = MemoryStore::default();
+    let mut session = unlocked_v2(&mut store);
+    let ids = v2_ids(&session);
+    let (secret_a, kit_a) = generate_kit(&mut store, &mut session);
+    let backup = match dispatch(
+        &mut store,
+        &mut session,
+        VaultRequest::ExportEncrypted {
+            passphrase: PW.into(),
+        },
+    ) {
+        VaultResponse::Export { blob } => blob,
+        other => panic!("{other:?}"),
+    };
+    let _ = generate_kit(&mut store, &mut session);
+    assert_refused(&mut store, &mut session, kit_a.clone(), &secret_a);
+
+    let mut empty = MemoryStore::default();
+    let mut restored = None;
+    let r = dispatch(
+        &mut empty,
+        &mut restored,
+        import_kit(kit_a.clone(), secret_a.clone(), PW2, backup, Some(PW.into())),
+    );
+    assert!(matches!(r, VaultResponse::Unlocked { .. }), "{r:?}");
+    assert_eq!(v2_ids(&restored), ids);
+    assert_eq!(export_kit(&mut empty, &mut restored), kit_a);
+    let r = dispatch(
+        &mut empty,
+        &mut restored,
+        VaultRequest::ListSummaries { query: None },
+    );
+    match r {
+        VaultResponse::Summaries { entries } => {
+            assert_eq!(entries.len(), 1);
+            assert_eq!(entries[0].id, "e1");
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn every_outdated_kit_gets_the_same_response() {
+    let mut responses = Vec::new();
+
+    // Never generated: a well-formed kit for this vault, but no stored record.
+    {
+        let mut store = MemoryStore::default();
+        let mut session = unlocked_v2(&mut store);
+        let (vid, epoch, root) = v2_ids(&session);
+        let (wrap, secret) = crate::recovery_v2::wrap_recovery(
+            &crate::crypto::secret::RootSecret::from_bytes(root),
+            vid,
+            epoch,
+        )
+        .unwrap();
+        lock(&mut store, &mut session);
+        responses.push(assert_refused(
+            &mut store,
+            &mut session,
+            wrap.to_kit_bytes().unwrap(),
+            &encode_recovery_secret(&secret),
+        ));
+    }
+    // Revoked.
+    {
+        let mut store = MemoryStore::default();
+        let mut session = unlocked_v2(&mut store);
+        let (secret, kit) = generate_kit(&mut store, &mut session);
+        revoke(&mut store, &mut session);
+        responses.push(assert_refused(&mut store, &mut session, kit, &secret));
+    }
+    // Superseded.
+    {
+        let mut store = MemoryStore::default();
+        let mut session = unlocked_v2(&mut store);
+        let (secret, kit) = generate_kit(&mut store, &mut session);
+        let _ = generate_kit(&mut store, &mut session);
+        responses.push(assert_refused(&mut store, &mut session, kit, &secret));
+    }
+    // Another vault.
+    {
+        let mut other = MemoryStore::default();
+        let mut other_session = unlocked_v2(&mut other);
+        let (secret, kit) = generate_kit(&mut other, &mut other_session);
+        let mut store = MemoryStore::default();
+        let mut session = unlocked_v2(&mut store);
+        let _ = generate_kit(&mut store, &mut session);
+        responses.push(assert_refused(&mut store, &mut session, kit, &secret));
+    }
+    // Older epoch.
+    {
+        let mut store = MemoryStore::default();
+        let mut session = unlocked_v2(&mut store);
+        let (secret, kit) = generate_kit(&mut store, &mut session);
+        rotate(&mut store, &mut session, None);
+        responses.push(assert_refused(&mut store, &mut session, kit, &secret));
+    }
+    // Future epoch.
+    {
+        let mut store = MemoryStore::default();
+        let mut session = unlocked_v2(&mut store);
+        let _ = generate_kit(&mut store, &mut session);
+        let (vid, epoch, root) = v2_ids(&session);
+        let (wrap, secret) = crate::recovery_v2::wrap_recovery(
+            &crate::crypto::secret::RootSecret::from_bytes(root),
+            vid,
+            epoch + 9,
+        )
+        .unwrap();
+        responses.push(assert_refused(
+            &mut store,
+            &mut session,
+            wrap.to_kit_bytes().unwrap(),
+            &encode_recovery_secret(&secret),
+        ));
+    }
+    // Unreadable stored record.
+    {
+        let mut store = MemoryStore::default();
+        let mut session = unlocked_v2(&mut store);
+        let (secret, kit) = generate_kit(&mut store, &mut session);
+        store.set(SECRET_RECOVERY_V2, b"not a record");
+        responses.push(assert_refused(&mut store, &mut session, kit, &secret));
+    }
+
+    for r in &responses {
+        assert_eq!(r, &responses[0]);
+    }
+}
+
+#[test]
+fn stored_kit_for_a_different_vault_or_epoch_is_refused() {
+    // The stored record matches the kit, but the envelope and vault blob do not.
+    for (other_vault, epoch_offset) in [(true, 0), (false, 9)] {
+        let mut store = MemoryStore::default();
+        let mut session = unlocked_v2(&mut store);
+        let (mut vid, epoch, root) = v2_ids(&session);
+        if other_vault {
+            vid[0] ^= 0xff;
+        }
+        let (wrap, secret) = crate::recovery_v2::wrap_recovery(
+            &crate::crypto::secret::RootSecret::from_bytes(root),
+            vid,
+            epoch + epoch_offset,
+        )
+        .unwrap();
+        store.set(SECRET_RECOVERY_V2, &wrap.to_cbor().unwrap());
+        lock(&mut store, &mut session);
+        assert_refused(
+            &mut store,
+            &mut session,
+            wrap.to_kit_bytes().unwrap(),
+            &encode_recovery_secret(&secret),
+        );
+    }
+}
+
+#[test]
+fn vault_blob_of_a_different_vault_refuses_the_kit() {
+    let mut store = MemoryStore::default();
+    let mut session = unlocked_v2(&mut store);
+    let (secret, kit) = generate_kit(&mut store, &mut session);
+    let mut other = MemoryStore::default();
+    let _ = unlocked_v2(&mut other);
+    let blob = other.get(crate::session_v2::SECRET_VAULT_V2).unwrap();
+    store.set(crate::session_v2::SECRET_VAULT_V2, &blob);
+    lock(&mut store, &mut session);
+    assert_refused(&mut store, &mut session, kit, &secret);
+}
+
+#[test]
+fn wrong_secret_does_not_say_whether_a_kit_is_current() {
+    let mut store = MemoryStore::default();
+    let mut session = unlocked_v2(&mut store);
+    let (_, kit) = generate_kit(&mut store, &mut session);
+    let (other_secret, _) = {
+        let mut other = MemoryStore::default();
+        let mut other_session = unlocked_v2(&mut other);
+        generate_kit(&mut other, &mut other_session)
+    };
+    lock(&mut store, &mut session);
+    let before = store.durable_pairs();
+    let current = dispatch(
+        &mut store,
+        &mut session,
+        import_kit(kit.clone(), other_secret.clone(), PW2, Vec::new(), None),
+    );
+    assert_eq!(store.durable_pairs(), before);
+
+    unlock(&mut store, &mut session, PW);
+    revoke(&mut store, &mut session);
+    lock(&mut store, &mut session);
+    let revoked = dispatch(
+        &mut store,
+        &mut session,
+        import_kit(kit, other_secret, PW2, Vec::new(), None),
+    );
+
+    assert_eq!(current, revoked);
+    match current {
+        VaultResponse::Error { message, .. } => {
+            assert!(!message.contains("no longer valid"), "{message}")
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn v1_vault_asks_for_migration_on_kit_import() {
+    let mut v2 = MemoryStore::default();
+    let mut v2_session = unlocked_v2(&mut v2);
+    let (secret, kit) = generate_kit(&mut v2, &mut v2_session);
+
+    let mut store = MemoryStore::default();
+    drop(VaultSession::create(&mut store, PW, crate::crypto::KdfProfile::Test).unwrap());
+    let before = store.durable_pairs();
+    let r = dispatch(
+        &mut store,
+        &mut None,
+        import_kit(kit, secret, PW2, Vec::new(), None),
+    );
+    assert!(
+        matches!(
+            r,
+            VaultResponse::Error {
+                code: ErrorCode::MigrationRequired,
+                ..
+            }
+        ),
+        "{r:?}"
+    );
+    assert_eq!(store.durable_pairs(), before);
+}
+
+#[test]
+fn ct_matches_compares_every_field() {
+    let (wrap, _) = crate::recovery_v2::wrap_recovery(
+        &crate::crypto::secret::RootSecret::from_bytes([7; 32]),
+        [3; 16],
+        1,
+    )
+    .unwrap();
+    let copy = RecoveryWrapV2::from_cbor(&wrap.to_cbor().unwrap()).unwrap();
+    assert!(wrap.ct_matches(&copy).unwrap());
+
+    let mut vid = wrap.clone();
+    vid.vault_id[0] ^= 1;
+    let mut epoch = wrap.clone();
+    epoch.key_epoch += 1;
+    let mut nonce = wrap.clone();
+    nonce.nonce[23] ^= 1;
+    let mut root = wrap.clone();
+    *root.wrapped_root.last_mut().unwrap() ^= 1;
+    let mut short = wrap.clone();
+    short.wrapped_root.pop();
+    let mut long = wrap.clone();
+    long.wrapped_root.push(0);
+    for changed in [vid, epoch, nonce, root, short, long] {
+        assert!(!wrap.ct_matches(&changed).unwrap(), "{changed:?}");
+        assert!(!changed.ct_matches(&wrap).unwrap(), "{changed:?}");
+    }
 }
 
 #[test]

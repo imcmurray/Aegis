@@ -135,6 +135,10 @@ Simulate genuinely forgetting the password.
 - [ ] Generate/use current Recovery Kit
 - [ ] Confirm current Kit works
 - [ ] Wrong-vault Recovery Kit is rejected
+- [ ] Revoke the Recovery Kit → the revoked Kit + secret is refused ("this kit is no longer valid for this vault"); the passphrase still unlocks
+- [ ] Generate Kit A, then Kit B → A is refused, B works
+- [ ] After generate and after revoke, the rotation offer appears; "Go to key rotation" opens the rotate section with the passphrase field focused (recovery secret filled after generate, empty after revoke)
+- [ ] Rotate with a recovery secret or a stored Kit → a new Kit file downloads and works with the saved secret; the earlier Kit file is refused
 
 ## 10. Full disaster recovery
 

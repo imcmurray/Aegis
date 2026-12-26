@@ -172,7 +172,7 @@ v1 `.aegis` export still wraps MasterSecret (fixtures remain valid).
 | D1 | Recovery wrap AAD is kind `0x000C` (`RecoveryWrap`), Core suite `0x0002`. Binds version, suite, kind, `vault_id`, `key_epoch`. Fresh XChaCha20-Poly1305 nonce per wrap. |
 | §25 vs §26 | Backup restore still mints a new RootSecret / vault_id. Recovery Kit import restores the **same** RootSecret, vault_id, and key_epoch. |
 | Invariant 10 | RecoverySecret is never written to SecretStore / IndexedDB. Only the wrap (ciphertext) is stored at `aegis/v2/recovery`. |
-| D14 | `import_recovery_kit` authenticates the kit **before** any store write, then a single `commit`. Existing vault: exact `vault_id`/`key_epoch` match and recovered RootSecret must open current vault/audit, then re-wrap under a new D18 passphrase. Empty store: kit is identity-only; a v2 backup supplies data (`original_vault_id` must match). Failed import leaves the live vault unchanged. |
+| D14 | `import_recovery_kit` authenticates the kit **before** any store write, then a single `commit`. Existing vault: the kit must be the current one stored by the vault (none after a revoke) and recovered RootSecret must open current vault/audit, then re-wrap under a new D18 passphrase. Empty store: kit is identity-only; a v2 backup supplies data (`original_vault_id` must match). Failed import leaves the live vault unchanged. |
 | D13 | v1 recovery keys remain unlock/migrate-only. They cannot unlock a v2 vault and v1 generate does not emit a v2 kit. |
 
 ## Phase 10 / PR L landed (hardening)

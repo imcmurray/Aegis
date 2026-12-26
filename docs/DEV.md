@@ -95,7 +95,7 @@ Restart the dev server — your vault should still unlock (session key is not pe
 - **Auto-lock** — configurable idle timeout (Settings; default 5 min; stored in `localStorage`).
 - **Health** — toolbar button; local analysis for empty / short / weak charset / reused / common passwords. Click an issue to open that entry.
 - **Settings** — change master passphrase (re-wraps MasterSecret only; entries stay encrypted under the same DEK).
-- **Recovery key** — Settings → Generate recovery key (shown once). Unlock screen can use recovery key if passphrase is lost. Revoke anytime. Recovery wraps the same MasterSecret under a separate high-entropy key (`AEGIS-XXXX-…`).
+- **Recovery key** — Settings → Generate recovery key (shown once). Unlock screen can use recovery key if passphrase is lost. Revoke anytime: the vault then accepts no Recovery Kit until a new one is generated. Regenerating replaces the previous one. Neither changes the vault keys; a separate copy of the vault files with an old kit and its secret holds the same keys until they are rotated, and rotation does not alter copies made earlier. An existing vault accepts only its current kit, compared with the stored record; an empty install has no record, so it cannot tell whether a kit has been replaced. The record is local to each device and is not changed on linked devices. Recovery wraps the same MasterSecret under a separate high-entropy key (`AEGIS-XXXX-…`).
 
 ### Reset local dev vault
 

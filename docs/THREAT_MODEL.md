@@ -76,7 +76,7 @@ These hold in the current code. They are not a claim of absolute security.
 |----------|--------|
 | Stolen **normal backup** does not reveal live RootSecret | BackupKey is independent; restore mints a new identity |
 | Stolen **Recovery Kit** without RecoverySecret does not unwrap RootSecret | HKDF wrap; secret is never persisted |
-| Valid-but-stale Recovery Kit cannot roll back a newer local epoch | Exact `vault_id` + `key_epoch` match on existing vaults |
+| An existing vault accepts only its current Recovery Kit, and none after a revoke | The supplied kit is compared with the stored record |
 | Empty-install kit-only restore cannot invent vault data | Kit has no VaultDocument; backup required for data |
 | Passphrase change ≠ rotation | Re-wrap vs new RootSecret + epoch |
 | Hybrid sync | Ed25519 AND ML-DSA-65; authorized identity before attribution |
@@ -90,5 +90,7 @@ These hold in the current code. They are not a claim of absolute security.
 - Unlocked process memory can be dumped.
 - CSP on GitHub Pages is a meta policy: `frame-ancestors` is not an active control there.
 - Local sync rollback detection needs a retained newer counter; a coherent older snapshot can still verify.
-- Empty-install recovery cannot detect that a kit is stale relative to some unseen later rotation.
+- An empty install has no stored kit record, so it cannot tell whether a kit has been replaced.
+- Revoking or regenerating a Recovery Kit does not change the vault keys. A separate copy of the vault files with an old kit and its secret still holds the same RootSecret until the keys are rotated. Rotation does not alter copies made earlier.
+- The kit record is local to each device. Revoking or regenerating on one device does not change the record on a linked device.
 - v1 `SecretKey` still implements `Clone` on the legacy path.

@@ -19,6 +19,11 @@
 - Production builds use only the delegate named in the hash file they ship. `?delegateKey=`, `?codeHash=`, `?ws=` and stored delegate keys work in dev builds only.
 - A check on a real Freenet node is still needed before release.
 - The footer's "freenet" link and the Settings button open Aegis's Freenet web container (through freenet.org's open-on-your-node link), not `?mode=freenet`, which cannot work from GitHub Pages because the node refuses WebSockets from that origin. Labels say "Aegis on Freenet" rather than "Freenet mode".
+- An existing vault accepts only its current Recovery Kit, compared with the record it stores, and none after a revoke. This applies to setting a new passphrase with a kit and to the kit proof for replacing a vault. A refusal reads "this kit is no longer valid for this vault".
+- Restoring on an empty install (kit, secret and backup) is unchanged.
+- Revoking or regenerating a Recovery Kit keeps the same vault keys until they are rotated. The UI says so and offers key rotation right after either action.
+- After a key rotation that keeps or mints a recovery secret, the UI downloads the new kit file.
+- The delegate WASM hash changes.
 
 ### Security
 

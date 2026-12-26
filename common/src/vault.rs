@@ -74,6 +74,7 @@ impl VaultError {
                     || m.contains("recovery kit")
                     || m.contains("not a Recovery Kit")
                     || m.contains("does not match")
+                    || m == crate::recovery_v2::ERR_KIT_NOT_CURRENT
                     || m.contains("identity only")
                     || m.contains("cannot open current")
                     || m.contains("backup passphrase is required") =>

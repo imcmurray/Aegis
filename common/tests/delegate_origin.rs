@@ -648,6 +648,47 @@ fn ac08_replace_succeeds_with_the_recovery_kit_and_secret() {
 }
 
 #[test]
+fn replace_proof_accepts_only_the_current_kit() {
+    let (mut store, _) = owned_by_a();
+    let superseded = add_recovery(&mut store);
+    let current = add_recovery(&mut store);
+    let blob = backup_blob();
+
+    let refused = |store: &mut MemoryStore, kit: &(Vec<u8>, String)| {
+        let before = store.all_pairs();
+        let r = send_at(
+            store,
+            None,
+            import_req(blob.clone(), true),
+            Some(kit_proof(&kit.0, &kit.1)),
+            &A,
+            NOW,
+        );
+        assert_error(&r.resp, ErrorCode::AuthFailed, MSG_REPLACE);
+        assert!(r.token.is_none());
+        assert!(store.all_pairs() == before);
+    };
+    refused(&mut store, &superseded);
+
+    let mut revoked_store = store.clone();
+    let mut session: Option<ActiveSession> = None;
+    dispatch(&mut revoked_store, &mut session, unlock_req());
+    let r = dispatch(&mut revoked_store, &mut session, VaultRequest::RevokeRecoveryKey);
+    assert!(!matches!(r, VaultResponse::Error { .. }), "{r:?}");
+    refused(&mut revoked_store, &current);
+
+    let r = send_at(
+        &mut store,
+        None,
+        import_req(blob.clone(), true),
+        Some(kit_proof(&current.0, &current.1)),
+        &A,
+        NOW,
+    );
+    assert_replaced(&mut store, r);
+}
+
+#[test]
 fn replace_of_a_v1_vault_accepts_its_passphrase_only() {
     let mut store = MemoryStore::default();
     drop(VaultSession::create(&mut store, PW, KdfProfile::Test).unwrap());

@@ -56,6 +56,8 @@ If device A is gone, or you cannot create a link code, use a Recovery Kit plus a
 
 Kit + secret = control of the vault identity. Move them out of band and store them apart.
 
+An existing vault accepts only its current kit, compared with the stored record, and none after a revoke. An empty install has no stored record, so it cannot tell whether a kit has been replaced. The stored kit record is local to each device: revoking or regenerating on one device does not change the record on a linked device. Neither action changes the vault keys; a separate copy of the vault files with an old kit and its secret still holds the same keys until they are rotated, and rotation does not alter copies made earlier.
+
 A plain `.aegis` Export/Import moves the entries but mints a **new** identity, so the two copies would not sync with each other.
 
 ### Seeing what changed on another device
