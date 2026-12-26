@@ -1445,6 +1445,19 @@ fn envelope_vault_id_from_wrap(wrap: &RecoveryWrapV2) -> Result<[u8; 16], VaultE
         .map_err(|_| VaultError::Msg("invalid recovery wrap".into()))
 }
 
+/// Read-only: Ok only if kit + secret open the vault currently in `store`.
+pub fn verify_recovery_kit(
+    store: &dyn SecretStore,
+    kit: &[u8],
+    recovery_display: &str,
+) -> Result<(), VaultError> {
+    let wrap = RecoveryWrapV2::from_kit_bytes(kit)?;
+    let recovery = decode_recovery_secret(recovery_display)?;
+    let root = unwrap_recovery(&wrap, &recovery)?;
+    let vault_id = envelope_vault_id_from_wrap(&wrap)?;
+    VaultSessionV2::resume_from_root(store, root, vault_id, wrap.key_epoch).map(|_| ())
+}
+
 pub fn install_new_v2_from_document(
     store: &mut dyn SecretStore,
     mut doc: VaultDocument,

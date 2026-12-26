@@ -5,7 +5,9 @@
 
 #![allow(dead_code)] // referenced via #[delegate] WASM export path
 
-use aegis_common::delegate_session::{process_message, SessionOrigin};
+use aegis_common::delegate_session::{
+    process_delegate_message, process_user_response, DelegateOutput, SessionOrigin, TakeoverPrompt,
+};
 use aegis_common::gen_store::GenerationStore;
 use aegis_common::types::unix_now;
 use aegis_common::vault::{
@@ -57,6 +59,21 @@ fn respond(payload: Vec<u8>) -> Result<Vec<OutboundDelegateMsg>, DelegateError> 
     )])
 }
 
+/// The Freenet shell prompt for a takeover.
+fn takeover_request(prompt: TakeoverPrompt) -> Result<OutboundDelegateMsg, DelegateError> {
+    let message = NotificationMessage::try_from(&serde_json::Value::String(prompt.message))
+        .map_err(|_| DelegateError::Deser("prompt encoding failed".into()))?;
+    Ok(OutboundDelegateMsg::RequestUserInput(UserInputRequest {
+        request_id: prompt.request_id,
+        message,
+        responses: prompt
+            .responses
+            .iter()
+            .map(|r| ClientResponse::new(r.as_bytes().to_vec()))
+            .collect(),
+    }))
+}
+
 /// Map the Freenet message origin to the session-token origin binding.
 #[allow(unreachable_patterns)]
 fn session_origin(origin: &Option<MessageOrigin>) -> SessionOrigin {
@@ -85,7 +102,7 @@ impl DelegateInterface for Delegate {
             InboundDelegateMsg::ApplicationMessage(app_msg) => {
                 let origin = session_origin(&origin);
                 let mut store = GenerationStore::new(CtxStore { ctx });
-                let out = process_message(
+                let out = process_delegate_message(
                     &mut store,
                     &app_msg.payload,
                     unix_now(),
@@ -97,11 +114,23 @@ impl DelegateInterface for Delegate {
                 // Touch keys so the compiler knows we intend to use them (documentation).
                 let _ = (SECRET_ENVELOPE, SECRET_VAULT, SECRET_AUDIT);
 
-                respond(out)
+                match out {
+                    DelegateOutput::Reply(bytes) => respond(bytes),
+                    DelegateOutput::Confirm(prompt) => Ok(vec![takeover_request(prompt)?]),
+                }
             }
-            InboundDelegateMsg::UserResponse(_) => {
-                // Future: confirm export / share consent.
-                Ok(vec![])
+            InboundDelegateMsg::UserResponse(answer) => {
+                let origin = session_origin(&origin);
+                let mut store = GenerationStore::new(CtxStore { ctx });
+                let out = process_user_response(
+                    &mut store,
+                    answer.request_id,
+                    &answer.response,
+                    unix_now(),
+                    &origin,
+                    &mut |b| fill_random(b),
+                );
+                out.map_or_else(|| Ok(vec![]), respond)
             }
             _ => Ok(vec![]),
         }
@@ -114,6 +143,29 @@ mod tests {
     use aegis_common::crypto::KdfProfile;
     use aegis_common::messages::{VaultRequest, VaultResponse};
     use aegis_common::vault::{dispatch, MemoryStore};
+
+    #[test]
+    fn takeover_prompt_converts_to_one_user_input_request() {
+        let out = takeover_request(TakeoverPrompt {
+            request_id: 0xDEAD_BEEF,
+            message: "Allow the new app?".into(),
+            responses: ["Allow", "Cancel"],
+        })
+        .unwrap();
+        let OutboundDelegateMsg::RequestUserInput(req) = out else {
+            panic!("expected RequestUserInput");
+        };
+        assert_eq!(req.request_id, 0xDEAD_BEEF);
+        assert_eq!(
+            serde_json::to_value(&req.message).unwrap(),
+            serde_json::to_value(
+                NotificationMessage::try_from(&serde_json::json!("Allow the new app?")).unwrap()
+            )
+            .unwrap()
+        );
+        let answers: Vec<&[u8]> = req.responses.iter().map(|r| &**r).collect();
+        assert_eq!(answers, [&b"Allow"[..], b"Cancel"]);
+    }
 
     #[test]
     fn dispatch_via_memory_store() {

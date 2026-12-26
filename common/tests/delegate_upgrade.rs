@@ -63,7 +63,7 @@ fn call_origin(
     origin: &SessionOrigin,
 ) -> IpcResponse {
     let mut payload = Vec::new();
-    ciborium::into_writer(&IpcRequest { v: 1, token, req }, &mut payload).unwrap();
+    ciborium::into_writer(&IpcRequest { v: 1, token, req, proof: None }, &mut payload).unwrap();
     let mut rng = fill;
     let out = process_message(store, &payload, NOW, origin, &mut rng).expect("process");
     ciborium::from_reader(out.as_slice()).expect("decode response")
@@ -200,31 +200,29 @@ fn ac2_export_without_or_with_garbage_token_is_locked() {
 }
 
 #[test]
-fn ac3_export_with_token_from_other_origin_is_locked() {
+fn ac3_export_from_another_web_app_is_refused() {
     let mut store = seeded_store();
     let (token, _) = unlock(&mut store, &ORIGIN_A);
     let r = export(&mut store, Some(token), &ORIGIN_B);
-    assert!(is_locked(&r.resp), "{:?}", r.resp);
+    assert!(
+        matches!(r.resp, VaultResponse::Error { code: ErrorCode::OriginRefused, .. }),
+        "{:?}",
+        r.resp
+    );
+    assert!(r.token.is_none());
 }
 
 #[test]
-fn ac4_export_under_origin_other_is_locked() {
+fn ac4_export_under_origin_other_is_refused() {
     let mut store = seeded_store();
-    let (token, _) = unlock(&mut store, &OTHER);
-    // The token resumes normally under Other.
-    let r = call_origin(&mut store, Some(token.clone()), VaultRequest::ListSummaries { query: None }, &OTHER);
-    assert!(matches!(r.resp, VaultResponse::Summaries { .. }), "{:?}", r.resp);
+    let (token, _) = unlock(&mut store, &ORIGIN_A);
     let r = export(&mut store, Some(token), &OTHER);
-    match r.resp {
-        VaultResponse::Error { code: ErrorCode::Locked, message } => {
-            assert_eq!(message, "vault is locked")
-        }
-        other => panic!("expected locked, got {other:?}"),
-    }
+    assert!(is_invalid(&r.resp), "{:?}", r.resp);
+    assert!(r.token.is_none());
 }
 
 #[test]
-fn ac5_export_as_bare_legacy_payload_is_locked() {
+fn ac5_export_as_bare_payload_is_refused() {
     let mut store = seeded_store();
     let _ = unlock(&mut store, &ORIGIN_A);
     let mut payload = Vec::new();
@@ -232,7 +230,7 @@ fn ac5_export_as_bare_legacy_payload_is_locked() {
     let mut rng = fill;
     let out = process_message(&mut store, &payload, NOW, &ORIGIN_A, &mut rng).unwrap();
     let resp: VaultResponse = ciborium::from_reader(out.as_slice()).unwrap();
-    assert!(is_locked(&resp), "{resp:?}");
+    assert!(is_invalid(&resp), "{resp:?}");
 }
 
 #[test]

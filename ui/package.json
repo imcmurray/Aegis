@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
-    "test:cbor": "npx tsx src/cbor.spec.ts"
+    "test:cbor": "npx tsx src/cbor.spec.ts && npx tsx src/delegateKeys.spec.ts"
   },
   "dependencies": {
     "@freenetorg/freenet-stdlib": "^0.4.0",

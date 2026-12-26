@@ -11,6 +11,7 @@ import {
   freenetBridgeBlocked,
   inFreenetWebContainer,
 } from "./freenetBridge";
+import { wsOverride } from "./delegateKeys";
 
 export type PeerReason =
   | "ok"
@@ -42,8 +43,7 @@ export function getCachedPeerProbe(): PeerProbe | null {
 
 /** Where the UI expects a Freenet peer WebSocket. */
 export function resolvePeerHost(): string {
-  const params = new URLSearchParams(location.search);
-  const ws = params.get("ws");
+  const ws = wsOverride(import.meta.env.DEV, location.search);
   if (ws) return ws.replace(/^wss?:\/\//, "").replace(/\/.*$/, "");
 
   if (location.port === "5173" || location.port === "4173") {

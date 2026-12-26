@@ -626,6 +626,10 @@ function renderUpgrade(source: UpgradeSource) {
       class: "hint",
       text: "Your vault was found under the previous Aegis version. Enter your passphrase to move it to this version.",
     }),
+    el("p", {
+      class: "hint",
+      text: "A Freenet prompt may appear during the move. Confirm it to continue.",
+    }),
   );
   if (!source.identityPreserving) {
     card.append(
@@ -1485,11 +1489,20 @@ function mountReplaceImportForm(container: HTMLElement) {
     placeholder: "New v2 vault passphrase",
     autocomplete: "new-password",
   }) as HTMLInputElement;
+  // On Freenet the delegate asks for the current passphrase before a replace.
+  const needsCurrent = isFreenetMode();
   const localPw = el("input", {
     type: "password",
-    placeholder: "Only if different from export passphrase",
+    placeholder: needsCurrent
+      ? "Current master passphrase"
+      : "Only if different from export passphrase",
     autocomplete: "off",
   }) as HTMLInputElement;
+  const currentMissing = (): boolean => {
+    if (!needsCurrent || localPw.value) return false;
+    setError(container, "Enter this vault’s current passphrase.");
+    return true;
+  };
 
   let lastPreview:
     | Extract<VaultResponse, { type: "import_preview" }>
@@ -1538,17 +1551,22 @@ function mountReplaceImportForm(container: HTMLElement) {
       );
       return;
     }
+    if (currentMissing()) return;
     importBtn.disabled = true;
     previewBtn.disabled = true;
     const buf = new Uint8Array(await file.arrayBuffer());
     const passphrase = takePassword(importPw);
     const new_passphrase = takePassword(newVaultPw);
+    const owner_proof = needsCurrent
+      ? { kind: "passphrase" as const, passphrase: takePassword(localPw) }
+      : undefined;
     const resp = await client.request({
       op: "import_encrypted",
       blob: buf,
       passphrase,
       new_passphrase,
       replace: true,
+      owner_proof,
     });
     importBtn.disabled = false;
     previewBtn.disabled = false;
@@ -1590,6 +1608,7 @@ function mountReplaceImportForm(container: HTMLElement) {
   importBtn.addEventListener("click", async () => {
     const buf = await readBlob();
     if (!buf) return;
+    if (currentMissing()) return;
 
     if (
       !confirm(
@@ -1607,7 +1626,11 @@ function mountReplaceImportForm(container: HTMLElement) {
   container.append(el("label", { text: "Export passphrase" }), importPw);
   container.append(el("label", { text: "New vault passphrase" }), newVaultPw);
   container.append(
-    el("label", { text: "Local master passphrase (optional)" }),
+    el("label", {
+      text: needsCurrent
+        ? "This vault’s current passphrase"
+        : "Local master passphrase (optional)",
+    }),
     localPw,
   );
   container.append(row);
@@ -1878,6 +1901,88 @@ function renderMigrationRecoveryBanner(): HTMLElement {
   return banner;
 }
 
+/** D23: the vault was last used from another web app; offer to move it here. */
+function buildTakeoverCard(): HTMLElement {
+  const card = el("div", { class: "card takeover-card" });
+  card.append(el("h2", { text: "Use your vault from this address?" }));
+  card.append(
+    el("p", {
+      class: "hint",
+      text: "This vault was last used from another Aegis address. Enter your master passphrase to move it here, then confirm in the Freenet prompt. The other address will no longer be able to open it.",
+    }),
+  );
+  const pw = el("input", {
+    type: "password",
+    id: "takeover-pw",
+    autocomplete: "current-password",
+    placeholder: "Master passphrase",
+  }) as HTMLInputElement;
+  const btn = el("button", { class: "primary", text: "Use it here" }) as HTMLButtonElement;
+  const cancel = el("button", { text: "Cancel" }) as HTMLButtonElement;
+  const busy = el("div", { class: "busy-row hidden", role: "status", "aria-live": "polite" });
+  const busyText = el("span", {});
+  busy.append(el("span", { class: "spinner", "aria-hidden": "true" }), busyText);
+
+  let running = false;
+  // Set once the delegate has moved the vault, so a retry only unlocks.
+  let takenOver = false;
+  const setRunning = (on: boolean) => {
+    running = on;
+    pw.disabled = on;
+    btn.disabled = on;
+    cancel.disabled = on;
+    busy.classList.toggle("hidden", !on);
+  };
+  const fail = (message: string) => {
+    setRunning(false);
+    setError(card, message);
+    pw.focus();
+  };
+
+  const submit = async () => {
+    if (running) return;
+    setError(card, null);
+    const passphrase = takePassword(pw);
+    if (!passphrase) {
+      setError(card, "Enter your master passphrase.");
+      return;
+    }
+    setRunning(true);
+    try {
+      if (!takenOver) {
+        busyText.textContent =
+          "Waiting for confirmation. Look for the Freenet prompt and confirm there.";
+        const resp = await client.request({ op: "take_over_vault", passphrase });
+        if (resp.type !== "ok") {
+          return fail(resp.type === "error" ? resp.message : "Takeover failed.");
+        }
+        takenOver = true;
+      }
+      busyText.textContent = "Unlocking…";
+      const un = await client.request({ op: "unlock", passphrase });
+      if (un.type !== "unlocked") {
+        return fail(un.type === "error" ? un.message : "Unlock failed.");
+      }
+      unlockedViaRecovery = false;
+      await render();
+    } catch (e) {
+      fail(e instanceof Error ? e.message : String(e));
+    }
+  };
+  btn.addEventListener("click", () => void submit());
+  pw.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter") {
+      ev.preventDefault();
+      void submit();
+    }
+  });
+  cancel.addEventListener("click", () => void render());
+
+  card.append(el("label", { text: "Master passphrase", for: "takeover-pw" }), pw);
+  card.append(el("div", { class: "row" }, [btn, cancel]), busy);
+  return card;
+}
+
 function renderUnlock() {
   const card = el("div", { class: "card unlock-card" });
   card.append(el("h2", { text: "Unlock vault" }));
@@ -1927,6 +2032,11 @@ function renderUnlock() {
     };
     try {
       const resp = await client.request({ op: "unlock", passphrase });
+      if (resp.type === "error" && resp.code === "origin_refused") {
+        reset();
+        card.replaceWith(buildTakeoverCard());
+        return;
+      }
       if (resp.type === "error") {
         reset();
         setError(card, resp.message);

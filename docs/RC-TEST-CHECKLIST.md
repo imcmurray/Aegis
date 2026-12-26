@@ -233,6 +233,21 @@ Not part of automated RC validation (no peer). High-value if two Freenet-enabled
 - [ ] Old sync identity cannot continue authorizing current revisions
 - [ ] Network loss during sync does not corrupt local vault
 
+## Real Freenet node
+
+Run before release; the shell prompt and origin handling can't be tested automatically.
+
+- [ ] Create a vault from the web container, lock, and unlock it
+- [ ] Upgrade a 2.0.2 vault; it unlocks with the same entries
+- [ ] A second web container (another contract id) is refused
+- [ ] Takeover from the second container shows the prompt in the Freenet shell, naming both app ids
+- [ ] **Allow**: the second container unlocks with the same entries and the first is refused
+- [ ] **Cancel**: nothing changes and the first container still works
+- [ ] No answer: the page times out, nothing changes, and an answer after 5 minutes does nothing
+- [ ] The final reply to the takeover reaches the page
+- [ ] The page never sees the prompt's `request_id`
+- [ ] The page can't answer the prompt itself
+
 ## 16. v1 compatibility / migration
 
 - [ ] Open known-good v1 vault

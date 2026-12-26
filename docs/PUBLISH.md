@@ -106,9 +106,11 @@ Flags:
 ## What each user does
 
 1. Run a Freenet peer (`freenet local` or a network peer).  
-2. Open the published web container URL **or** a static host of `dist/freenet-release/ui`.  
-3. First visit: `?mode=freenet&register=1` once (registers vault-delegate).  
-4. Reload without `register=1`, create vault, use Aegis.
+2. Open the published web container URL. The delegate serves vaults only to a web container; a static host of `dist/freenet-release/ui` can't open one.  
+3. First visit: the delegate is registered automatically (`?register=1` forces it).  
+4. Create a vault and use Aegis.
+
+A vault belongs to the web container it was last used from. If you publish under a new website key (a new contract id), users move their vault by unlocking there with their current passphrase and confirming the Freenet prompt, so keep the website key.
 
 Each peer has **its own secret store**. Users do **not** share vaults unless they export/import or (later) Sync over VaultSync.
 

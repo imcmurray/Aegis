@@ -4,7 +4,9 @@
 //! Candidate keys are written under `aegis/gen/<id>/…` and stay invisible until
 //! `aegis/v1/active-gen` is switched — that pointer write is the commit point.
 
-use crate::delegate_session::SECRET_DELEGATE_SESSION_KEY;
+use crate::delegate_session::{
+    SECRET_DELEGATE_SESSION_KEY, SECRET_TAKEOVER_PENDING, SECRET_WEB_ORIGIN,
+};
 use crate::rng;
 use crate::vault::{
     apply_store_ops, SecretStore, StoreOp, LOCAL_ONLY_KEYS_V2, SECRET_KEYS_V2, VAULT_INSTANCE_KEYS,
@@ -20,6 +22,14 @@ fn tracked_keys() -> impl Iterator<Item = &'static [u8]> {
 
 pub const ACTIVE_GEN_KEY: &[u8] = b"aegis/v1/active-gen";
 const GEN_PREFIX: &[u8] = b"aegis/gen/";
+
+/// Keys stored unprefixed, outside the generations.
+fn is_passthrough(key: &[u8]) -> bool {
+    key == ACTIVE_GEN_KEY
+        || key == SECRET_DELEGATE_SESSION_KEY
+        || key == SECRET_WEB_ORIGIN
+        || key == SECRET_TAKEOVER_PENDING
+}
 
 /// Wraps a backend where each `set`/`remove` is independently durable.
 pub struct GenerationStore<S> {
@@ -69,7 +79,7 @@ impl<S: SecretStore> GenerationStore<S> {
 
 impl<S: SecretStore> SecretStore for GenerationStore<S> {
     fn get(&self, key: &[u8]) -> Option<Vec<u8>> {
-        if key == ACTIVE_GEN_KEY || key == SECRET_DELEGATE_SESSION_KEY {
+        if is_passthrough(key) {
             return self.inner.get(key);
         }
         if let Some(gen) = self.current_gen() {
@@ -80,7 +90,7 @@ impl<S: SecretStore> SecretStore for GenerationStore<S> {
     }
 
     fn set(&mut self, key: &[u8], value: &[u8]) {
-        if key == ACTIVE_GEN_KEY || key == SECRET_DELEGATE_SESSION_KEY {
+        if is_passthrough(key) {
             self.inner.set(key, value);
             return;
         }
@@ -92,7 +102,7 @@ impl<S: SecretStore> SecretStore for GenerationStore<S> {
     }
 
     fn remove(&mut self, key: &[u8]) {
-        if key == ACTIVE_GEN_KEY || key == SECRET_DELEGATE_SESSION_KEY {
+        if is_passthrough(key) {
             self.inner.remove(key);
             return;
         }
@@ -117,7 +127,7 @@ impl<S: SecretStore> SecretStore for GenerationStore<S> {
             let key = match op {
                 StoreOp::Put { key, .. } | StoreOp::Delete { key } => key,
             };
-            if key.as_slice() == ACTIVE_GEN_KEY || key.as_slice() == SECRET_DELEGATE_SESSION_KEY {
+            if is_passthrough(key) {
                 continue;
             }
             if !snap.contains_key(key) {

@@ -6,7 +6,7 @@
 |-----|-----|
 | **Everyone** | Open the site → **browser vault** (WASM + IndexedDB). No install. |
 | **Desktop (native CLI)** | `aegis` — file-backed vault under `~/.local/share/aegis/` |
-| **Freenet users** | Optional `?mode=freenet` with a local peer |
+| **Freenet users** | Optional: open Aegis's Freenet web container on your local peer |
 | **Developers** | Optional `?mode=dev` Rust server |
 
 > **Try it:** after deploy → `https://YOUR_USER.github.io/Aegis/`  
@@ -29,7 +29,7 @@ You do **not** need Freenet. See [docs/ACCESS.md](docs/ACCESS.md).
 |------|-----|--------|
 | **browser** (default) | `/` | Browser only |
 | **native CLI** | `aegis` (no URL) | attested binary from the GitHub Release (see [docs/CLI.md](docs/CLI.md)) |
-| freenet | `?mode=freenet&register=1` | `freenet local` |
+| freenet | Freenet web container URL ([docs/FREENET.md](docs/FREENET.md)) | `freenet local` |
 | dev | `?mode=dev` | `cargo run -p aegis-dev-vault-server` |
 | mock | `?mode=mock` | Demo only |
 

@@ -12,6 +12,12 @@
 
 ### Changed
 
+- On Freenet, a vault belongs to the Aegis web app it was created or last unlocked in; other apps get only `status`. A vault moved from 2.0.2 is adopted at its next successful unlock. 2.0.2 shipped the same delegate as 2.0.1 (`e5Uy…`).
+- If Aegis moves to a new web-container id, unlocking offers to move the vault: enter the current passphrase and confirm in the Freenet prompt.
+- On Freenet, replacing a vault from a backup asks for its current passphrase.
+- The delegate takes requests only in the IPC envelope from a web app (bare `status` excepted). Vite with `?mode=freenet` can no longer open a delegate vault; publish the web container to a local node to test.
+- Production builds use only the delegate named in the hash file they ship. `?delegateKey=`, `?codeHash=`, `?ws=` and stored delegate keys work in dev builds only.
+- A check on a real Freenet node is still needed before release.
 - The footer's "freenet" link and the Settings button open Aegis's Freenet web container (through freenet.org's open-on-your-node link), not `?mode=freenet`, which cannot work from GitHub Pages because the node refuses WebSockets from that origin. Labels say "Aegis on Freenet" rather than "Freenet mode".
 
 ### Security

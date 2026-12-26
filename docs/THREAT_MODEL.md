@@ -18,6 +18,7 @@
 | Network observer / malicious peer | **Yes** (content) | Sees ciphertext + coarse metadata (size, timing). |
 | Peer hosting contract state | **Yes** | Untrusted; validates signatures only. |
 | Compromised non-rooted device (other origins) | **Mostly** | Shell isolates app iframe; Core holds secrets. Passphrase typed into Aegis UI can be stolen *in that tab* while unlocked. |
+| Other web apps on the same Freenet node | **Yes** (delegate vault) | The vault records its web app; other apps get `Status` only, or a takeover that needs the current passphrase and a confirmation in the shell's prompt. A passphrase check stays reachable that way, limited by Argon2id cost (D23). |
 | Malicious Aegis UI update | **Partial** | Delegate can require consent for export/bulk ops. Hostile UI can still request individual decrypts while unlocked. |
 | Stolen locked device | **Yes** | At-rest AEAD; offline strength = passphrase entropy + Argon2id (≥ 64 MiB on new v2 envelopes). |
 | Stolen unlocked device / memory dump | **No** | Classic password-manager limit. |

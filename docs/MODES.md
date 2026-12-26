@@ -6,7 +6,7 @@ You can use Aegis **without Freenet**. Freenet is an **optional** backend.
 |------|-----|--------|--------|---------|
 | **browser** (default) | `/` or `?mode=browser` | Just a browser | Real (WASM Argon2id + XChaCha20) | IndexedDB on that browser |
 | **native CLI** | _(none — not a web UI)_ | `aegis` binary | Real (native Rust, same `dispatch`) | `~/.local/share/aegis/` |
-| **freenet** | `?mode=freenet` or Freenet web container | Local Freenet peer | Real (vault-delegate) | Freenet secret store |
+| **freenet** | Freenet web container | Local Freenet peer | Real (vault-delegate) | Freenet secret store |
 | **dev** | `?mode=dev` | `aegis-dev-vault-server` | Real (native Rust) | `~/.local/share/aegis-dev` |
 | **mock** | `?mode=mock` | Nothing | Weak (demo only) | Memory / storage helper |
 
@@ -30,7 +30,7 @@ https://you.github.io/Aegis/          # or any static host
 For mesh / multi-device / River-style:
 
 1. Install Freenet, run `freenet local`
-2. Open `?mode=freenet&register=1` once (or the web-container URL with `?register=1`)
+2. Open the web-container URL (the delegate is registered on the first visit; `?register=1` forces it). `?mode=freenet` outside a web container cannot open a vault
 3. Badge: **freenet delegate**
 
 See [FREENET.md](./FREENET.md) and [PUBLISH.md](./PUBLISH.md).

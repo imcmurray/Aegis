@@ -18,3 +18,5 @@ trace = []
 [dependencies]
 aegis-common = { workspace = true, features = ["freenet-host"] }
 freenet-stdlib = { workspace = true, features = ["contract"] }
+# Encodes the confirmation prompt message.
+serde_json = "1"

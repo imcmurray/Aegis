@@ -239,6 +239,7 @@ async fn vault(State(state): State<Shared>, body: Bytes) -> Response {
         VaultRequest::AckRemoteChange { .. } => "ack_remote_change",
         VaultRequest::ListRemovedRemote {} => "list_removed_remote",
         VaultRequest::AckRemovedRemote {} => "ack_removed_remote",
+        VaultRequest::TakeOverVault { .. } => "take_over_vault",
     };
     tracing::info!(op, "vault request");
 

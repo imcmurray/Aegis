@@ -141,18 +141,21 @@ fdev -p 7509 publish \
   delegate
 ```
 
-Then open the UI through the peer (or Vite with `/v1` proxy) with:
+The delegate serves a vault only to a Freenet web app. A page outside a web
+container (Vite `?mode=freenet`) has no web-app identity, so the delegate
+answers only `Status` there. To test the delegate locally, publish the web
+container to your local node:
 
-```
-?mode=freenet&delegateKey=<base58>&codeHash=<base58>
+```bash
+./scripts/package-release.sh
+./scripts/publish-freenet.sh   # with `freenet local` running
 ```
 
-Or set once:
+Use `?mode=dev` for UI work.
 
-```js
-localStorage.setItem("aegis.delegateKey", "...");
-localStorage.setItem("aegis.codeHash", "...");
-```
+The `?delegateKey=&codeHash=`, `?ws=` and `localStorage`
+(`aegis.delegateKey` / `aegis.codeHash`) overrides work in dev builds only.
+Production builds use only the delegate named in the hash file they ship.
 
 Delegate messages use **CBOR** `VaultRequest` / `VaultResponse` (same as the dev server).
 

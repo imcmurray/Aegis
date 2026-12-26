@@ -53,6 +53,7 @@ pub fn op_name(req: &VaultRequest) -> &'static str {
         VaultRequest::AckRemoteChange { .. } => "ack_remote_change",
         VaultRequest::ListRemovedRemote {} => "list_removed_remote",
         VaultRequest::AckRemovedRemote {} => "ack_removed_remote",
+        VaultRequest::TakeOverVault { .. } => "take_over_vault",
     }
 }
 

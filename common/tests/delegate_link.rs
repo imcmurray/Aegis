@@ -69,7 +69,7 @@ fn call_at(
     now: u64,
 ) -> IpcResponse {
     let mut payload = Vec::new();
-    ciborium::into_writer(&IpcRequest { v: 1, token, req }, &mut payload).unwrap();
+    ciborium::into_writer(&IpcRequest { v: 1, token, req, proof: None }, &mut payload).unwrap();
     let mut rng = fill;
     let out = process_message(store, &payload, now, origin, &mut rng).expect("process");
     ciborium::from_reader(out.as_slice()).expect("decode response")
@@ -122,6 +122,13 @@ fn err_of(r: &VaultResponse) -> (ErrorCode, String) {
 
 fn is_locked(r: &VaultResponse) -> bool {
     matches!(r, VaultResponse::Error { code: ErrorCode::Locked, message } if message == "vault is locked")
+}
+
+const ERR_NO_WEB_APP: &str = "open Aegis from its Freenet address to use this vault";
+const ERR_NEEDS_ENVELOPE: &str = "this request needs the Aegis session envelope";
+
+fn is_no_web_app(r: &VaultResponse) -> bool {
+    matches!(r, VaultResponse::Error { code: ErrorCode::InvalidRequest, message } if message == ERR_NO_WEB_APP)
 }
 
 fn contains(hay: &[u8], needle: &[u8]) -> bool {
@@ -370,21 +377,18 @@ fn ac5_payload_contents_and_no_secret_leak() {
 fn ac6_create_offer_refusals() {
     let mut a = seeded_store();
     let t = unlock(&mut a, &ORIGIN_A);
-    let ot = unlock(&mut a, &OTHER);
 
-    // `ot` (a valid Other-origin token) is covered by
+    // Origin `Other` is covered by
     // `ac6_create_offer_other_origin_issues_no_token` below.
-    let r = call(&mut a, Some(ot), VaultRequest::CreateLinkOffer {}, &OTHER);
-    assert!(is_locked(&r.resp), "{:?}", r.resp);
-    for (token, origin) in [
-        (None, &ORIGIN_A),
-        (Some(vec![7u8; 64]), &ORIGIN_A),
-        (Some(t.clone()), &ORIGIN_B), // token from another origin
-    ] {
-        let r = call(&mut a, token, VaultRequest::CreateLinkOffer {}, origin);
+    for token in [None, Some(vec![7u8; 64])] {
+        let r = call(&mut a, token, VaultRequest::CreateLinkOffer {}, &ORIGIN_A);
         assert!(is_locked(&r.resp), "{:?}", r.resp);
-        assert!(r.token.is_none(), "token issued on refusal for case origin {origin:?}");
+        assert!(r.token.is_none(), "token issued on refusal");
     }
+    // Another web app, holding this app's token.
+    let r = call(&mut a, Some(t.clone()), VaultRequest::CreateLinkOffer {}, &ORIGIN_B);
+    assert_eq!(err_of(&r.resp).0, ErrorCode::OriginRefused);
+    assert!(r.token.is_none(), "token issued on refusal");
 
     // now == 0
     let r = call_at(&mut a, Some(t.clone()), VaultRequest::CreateLinkOffer {}, &ORIGIN_A, 0);
@@ -396,7 +400,7 @@ fn ac6_create_offer_refusals() {
     let mut rng = fill;
     let out = process_message(&mut a, &payload, NOW, &ORIGIN_A, &mut rng).unwrap();
     let resp: VaultResponse = ciborium::from_reader(out.as_slice()).unwrap();
-    assert!(is_locked(&resp), "{resp:?}");
+    assert_eq!(err_of(&resp), (ErrorCode::InvalidRequest, ERR_NEEDS_ENVELOPE.to_string()));
 
     // plain dispatch
     let mut sess: Option<ActiveSession> = None;
@@ -411,14 +415,14 @@ fn ac6_create_offer_refusals() {
     assert!(is_locked(&r.resp), "{:?}", r.resp);
 }
 
-/// Spec AC6: refused with Locked *and no token* for an `Other` origin.
+/// Spec AC6: refused *with no token* for an `Other` origin.
 #[test]
 fn ac6_create_offer_other_origin_issues_no_token() {
     let mut a = seeded_store();
-    let ot = unlock(&mut a, &OTHER);
-    let r = call(&mut a, Some(ot), VaultRequest::CreateLinkOffer {}, &OTHER);
-    assert!(is_locked(&r.resp), "{:?}", r.resp);
-    assert!(r.token.is_none(), "token issued with the Locked refusal");
+    let t = unlock(&mut a, &ORIGIN_A);
+    let r = call(&mut a, Some(t), VaultRequest::CreateLinkOffer {}, &OTHER);
+    assert!(is_no_web_app(&r.resp), "{:?}", r.resp);
+    assert!(r.token.is_none(), "token issued with the refusal");
 }
 
 #[test]
@@ -646,7 +650,7 @@ fn ac7_other_origin_and_plain_dispatch_and_bare() {
         accept_req(&o.code, &o.state, PW),
         &OTHER,
         NOW,
-        (ErrorCode::InvalidRequest, ERR_LINK_NOT_PERMITTED),
+        (ErrorCode::InvalidRequest, ERR_NO_WEB_APP),
     );
 
     let mut b = MemoryStore::default();
@@ -660,7 +664,7 @@ fn ac7_other_origin_and_plain_dispatch_and_bare() {
     let mut rng = fill;
     let out = process_message(&mut b, &payload, NOW, &ORIGIN_B, &mut rng).unwrap();
     let resp: VaultResponse = ciborium::from_reader(out.as_slice()).unwrap();
-    assert_eq!(err_of(&resp), (ErrorCode::InvalidRequest, ERR_LINK_NOT_PERMITTED.to_string()));
+    assert_eq!(err_of(&resp), (ErrorCode::InvalidRequest, ERR_NEEDS_ENVELOPE.to_string()));
     assert!(b.all_pairs().is_empty());
 }
 
@@ -748,7 +752,7 @@ fn ac9_sign_tombstone() {
         VaultRequest::SignLinkState { code: o.code.clone(), seq: 3, kind: "tombstone".into() },
         &OTHER,
     );
-    assert!(is_locked(&r.resp), "{:?}", r.resp);
+    assert!(is_no_web_app(&r.resp), "{:?}", r.resp);
     // plain dispatch
     let mut sess: Option<ActiveSession> = None;
     let resp = dispatch(
@@ -792,6 +796,8 @@ fn ac10_link_locate() {
         other => panic!("{other:?}"),
     }
     let r = call(&mut store, None, VaultRequest::LinkLocate { code: code.clone() }, &OTHER);
+    assert!(is_no_web_app(&r.resp), "{:?}", r.resp);
+    let r = call(&mut store, None, VaultRequest::LinkLocate { code: code.clone() }, &ORIGIN_A);
     match r.resp {
         VaultResponse::LinkLocation { params } => assert_eq!(params, want),
         other => panic!("{other:?}"),

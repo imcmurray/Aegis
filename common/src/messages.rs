@@ -216,6 +216,11 @@ pub enum VaultRequest {
         state: Vec<u8>,
         passphrase: String,
     },
+    /// Web-app takeover (D23): move the vault to the calling web app, after a
+    /// confirmation in the Freenet prompt. Delegate only.
+    TakeOverVault {
+        passphrase: String,
+    },
     /// Remote change log (D22): the user has seen this entry's remote change.
     AckRemoteChange {
         id: EntryId,
@@ -404,6 +409,8 @@ pub enum ErrorCode {
     Internal,
     MigrationRequired,
     VaultSyncMigrationDeferred,
+    /// The vault belongs to a different Aegis web app (D23).
+    OriginRefused,
 }
 
 impl VaultRequest {
@@ -519,6 +526,12 @@ mod tests {
             ("list_removed_remote", VaultRequest::ListRemovedRemote {}),
             ("ack_removed_remote", VaultRequest::AckRemovedRemote {}),
             (
+                "take_over_vault",
+                VaultRequest::TakeOverVault {
+                    passphrase: "pw".into(),
+                },
+            ),
+            (
                 "sign_link_state",
                 VaultRequest::SignLinkState {
                     code: "AEGL-X".into(),
@@ -587,6 +600,7 @@ mod tests {
                 password: "xY9!".into(),
             },
             VaultResponse::err(ErrorCode::Locked, "vault is locked"),
+            VaultResponse::err(ErrorCode::OriginRefused, "other app"),
             VaultResponse::Export {
                 blob: vec![0xde, 0xad, 0xbe, 0xef],
             },

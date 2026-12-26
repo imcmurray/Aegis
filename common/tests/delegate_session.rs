@@ -14,6 +14,10 @@ use crate::vault::{MemoryStore, SecretStore, VaultSession};
 use serde::Deserialize;
 use std::cell::Cell;
 
+// Wired in from here so it runs with the other `#[path]` test modules.
+#[path = "delegate_origin.rs"]
+mod delegate_origin;
+
 const PW: &str = "correct horse battery staple";
 const NOW: u64 = 1_700_000_000;
 const ORIGIN_A: SessionOrigin = SessionOrigin::WebApp([0xA1; 32]);
@@ -66,7 +70,16 @@ fn seeded_store() -> MemoryStore {
 
 fn envelope(token: Option<Vec<u8>>, req: VaultRequest, v: u32) -> Vec<u8> {
     let mut out = Vec::new();
-    ciborium::into_writer(&IpcRequest { v, token, req }, &mut out).unwrap();
+    ciborium::into_writer(
+        &IpcRequest {
+            v,
+            token,
+            req,
+            proof: None,
+        },
+        &mut out,
+    )
+    .unwrap();
     out
 }
 
@@ -84,7 +97,7 @@ fn call_origin(
 }
 
 fn call(store: &mut MemoryStore, token: Option<Vec<u8>>, req: VaultRequest, now: u64) -> IpcResponse {
-    call_origin(store, token, req, now, &OTHER)
+    call_origin(store, token, req, now, &ORIGIN_A)
 }
 
 fn unlock_req() -> VaultRequest {
@@ -159,7 +172,7 @@ fn no_token_means_locked() {
 #[test]
 fn garbage_token_is_treated_as_locked() {
     let mut store = seeded_store();
-    let _ = unlock_token(&mut store, NOW, &OTHER);
+    let _ = unlock_token(&mut store, NOW, &ORIGIN_A);
     let r = call(&mut store, Some(vec![1, 2, 3]), list_req(), NOW + 1);
     assert!(is_locked_error(&r.resp));
     assert!(r.token.is_none());
@@ -230,12 +243,12 @@ fn truncated_and_extended_tokens_rejected() {
 #[test]
 fn lock_then_unlock_rejects_old_token() {
     let mut store = seeded_store();
-    let old = unlock_token(&mut store, NOW, &OTHER);
+    let old = unlock_token(&mut store, NOW, &ORIGIN_A);
     let r = call(&mut store, Some(old.clone()), VaultRequest::Lock, NOW + 1);
     assert!(r.token.is_none());
-    let new = unlock_token(&mut store, NOW + 2, &OTHER);
-    assert!(resume_from_token(&store, &old, NOW + 3, &OTHER).is_none());
-    assert!(resume_from_token(&store, &new, NOW + 3, &OTHER).is_some());
+    let new = unlock_token(&mut store, NOW + 2, &ORIGIN_A);
+    assert!(resume_from_token(&store, &old, NOW + 3, &ORIGIN_A).is_none());
+    assert!(resume_from_token(&store, &new, NOW + 3, &ORIGIN_A).is_some());
     let r = call(&mut store, Some(old), list_req(), NOW + 3);
     assert!(is_locked_error(&r.resp));
 }
@@ -243,7 +256,7 @@ fn lock_then_unlock_rejects_old_token() {
 #[test]
 fn lock_without_token_rotates_ks() {
     let mut store = seeded_store();
-    let _ = unlock_token(&mut store, NOW, &OTHER);
+    let _ = unlock_token(&mut store, NOW, &ORIGIN_A);
     let before = ks(&store);
     let r = call(&mut store, None, VaultRequest::Lock, NOW + 1);
     assert!(r.token.is_none());
@@ -255,9 +268,9 @@ fn lock_without_token_rotates_ks() {
 #[test]
 fn lock_with_valid_token_kills_that_token_even_without_reunlock() {
     let mut store = seeded_store();
-    let t = unlock_token(&mut store, NOW, &OTHER);
+    let t = unlock_token(&mut store, NOW, &ORIGIN_A);
     let _ = call(&mut store, Some(t.clone()), VaultRequest::Lock, NOW + 1);
-    assert!(resume_from_token(&store, &t, NOW + 2, &OTHER).is_none());
+    assert!(resume_from_token(&store, &t, NOW + 2, &ORIGIN_A).is_none());
 }
 
 // ---- Criterion 6: origin binding -------------------------------------------
@@ -283,7 +296,12 @@ fn origin_binding_through_process_message() {
     let mut store = seeded_store();
     let t = unlock_token(&mut store, NOW, &ORIGIN_A);
     let r = call_origin(&mut store, Some(t.clone()), list_req(), NOW + 1, &ORIGIN_B);
-    assert!(is_locked_error(&r.resp));
+    assert!(
+        matches!(r.resp, VaultResponse::Error { code: ErrorCode::OriginRefused, .. }),
+        "{:?}",
+        r.resp
+    );
+    assert!(r.token.is_none());
     let r = call_origin(&mut store, Some(t), list_req(), NOW + 1, &ORIGIN_A);
     assert!(matches!(r.resp, VaultResponse::Summaries { .. }));
 }
@@ -332,7 +350,7 @@ fn absolute_cap_chain() {
 #[test]
 fn absolute_cap_through_process_message() {
     let mut store = seeded_store();
-    let mut token = unlock_token(&mut store, NOW, &OTHER);
+    let mut token = unlock_token(&mut store, NOW, &ORIGIN_A);
     let mut now = NOW;
     for _ in 0..48 {
         now += 900;
@@ -350,10 +368,10 @@ fn absolute_cap_through_process_message() {
 #[test]
 fn now_zero_fails_closed() {
     let mut store = seeded_store();
-    let (t, s) = direct_token(&mut store, NOW, NOW, &OTHER);
-    assert!(resume_from_token(&store, &t, 0, &OTHER).is_none());
+    let (t, s) = direct_token(&mut store, NOW, NOW, &ORIGIN_A);
+    assert!(resume_from_token(&store, &t, 0, &ORIGIN_A).is_none());
     let mut rng = fill;
-    assert!(issue_token(&store, &s, NOW, 0, &OTHER, &mut rng).is_none());
+    assert!(issue_token(&store, &s, NOW, 0, &ORIGIN_A, &mut rng).is_none());
 
     let r = call(&mut store, Some(t), VaultRequest::Status, 0);
     assert!(matches!(r.resp, VaultResponse::Status { unlocked: false, .. }));
@@ -372,15 +390,15 @@ fn unlock_with_no_clock_succeeds_once_without_token() {
 #[test]
 fn vault_id_mismatch_rejected() {
     let mut store_a = seeded_store();
-    let (t, _s) = direct_token(&mut store_a, NOW, NOW, &OTHER);
+    let (t, _s) = direct_token(&mut store_a, NOW, NOW, &ORIGIN_A);
     let mut store_b = MemoryStore::default();
     drop(
         VaultSessionV2::create_with_params(&mut store_b, PW, Argon2ParamsV2::insecure_for_tests())
             .unwrap(),
     );
     store_b.set(SECRET_DELEGATE_SESSION_KEY, &store_a.get(SECRET_DELEGATE_SESSION_KEY).unwrap());
-    assert!(inspect_token(&store_b, &t, &OTHER).is_some(), "token still opens");
-    assert!(resume_from_token(&store_b, &t, NOW, &OTHER).is_none());
+    assert!(inspect_token(&store_b, &t, &ORIGIN_A).is_some(), "token still opens");
+    assert!(resume_from_token(&store_b, &t, NOW, &ORIGIN_A).is_none());
     let r = call(&mut store_b, Some(t), VaultRequest::Status, NOW);
     assert!(matches!(r.resp, VaultResponse::Status { unlocked: false, .. }));
 }
@@ -399,8 +417,8 @@ fn empty_store_rejects_token() {
 #[test]
 fn rotate_keys_invalidates_old_token_and_issues_new_epoch() {
     let mut store = seeded_store();
-    let old = unlock_token(&mut store, NOW, &OTHER);
-    let old_info = inspect_token(&store, &old, &OTHER).unwrap();
+    let old = unlock_token(&mut store, NOW, &ORIGIN_A);
+    let old_info = inspect_token(&store, &old, &ORIGIN_A).unwrap();
     let ks_before = ks(&store);
 
     let r = call(
@@ -421,9 +439,9 @@ fn rotate_keys_invalidates_old_token_and_issues_new_epoch() {
     assert_eq!(ks_before.kid, ks_after.kid);
     assert_eq!(ks_before.key, ks_after.key);
 
-    assert!(resume_from_token(&store, &old, NOW + 2, &OTHER).is_none());
-    assert!(resume_from_token(&store, &new, NOW + 2, &OTHER).is_some());
-    assert_eq!(inspect_token(&store, &new, &OTHER).unwrap().key_epoch, new_epoch);
+    assert!(resume_from_token(&store, &old, NOW + 2, &ORIGIN_A).is_none());
+    assert!(resume_from_token(&store, &new, NOW + 2, &ORIGIN_A).is_some());
+    assert_eq!(inspect_token(&store, &new, &ORIGIN_A).unwrap().key_epoch, new_epoch);
 }
 
 // ---- Criterion 12: read-only resume ----------------------------------------
@@ -431,9 +449,9 @@ fn rotate_keys_invalidates_old_token_and_issues_new_epoch() {
 #[test]
 fn resume_is_read_only() {
     let mut store = seeded_store();
-    let (t, _s) = direct_token(&mut store, NOW, NOW, &OTHER);
+    let (t, _s) = direct_token(&mut store, NOW, NOW, &ORIGIN_A);
     let before = store.durable_pairs();
-    let (resumed, _) = resume_from_token(&store, &t, NOW + 1, &OTHER).unwrap();
+    let (resumed, _) = resume_from_token(&store, &t, NOW + 1, &ORIGIN_A).unwrap();
     assert_eq!(store.durable_pairs(), before);
 
     // Audit not extended: a real unlock pushes one in-memory Unlock event.
@@ -465,7 +483,7 @@ fn no_root_in_token_or_store() {
         assert!(!contains_window(&v, &root), "root in store value {:?}", String::from_utf8_lossy(&k));
     }
     // Same via the envelope path (including the K_s record).
-    let t2 = unlock_token(&mut store, NOW + 1, &OTHER);
+    let t2 = unlock_token(&mut store, NOW + 1, &ORIGIN_A);
     assert!(!contains_window(&t2, &root));
     for (_, v) in store.all_pairs() {
         assert!(!contains_window(&v, &root));
@@ -488,22 +506,27 @@ fn legacy_bare_status_leaves_ks_alone() {
     assert!(store.get(SECRET_DELEGATE_SESSION_KEY).is_none());
 }
 
+fn is_invalid_error(r: &VaultResponse) -> bool {
+    matches!(r, VaultResponse::Error { code: ErrorCode::InvalidRequest, .. })
+}
+
 #[test]
-fn legacy_bare_lock_and_unlock_do_not_touch_ks() {
+fn bare_lock_and_unlock_are_refused_without_writes() {
     let mut store = seeded_store();
-    let _ = unlock_token(&mut store, NOW, &OTHER);
-    let before = store.get(SECRET_DELEGATE_SESSION_KEY).unwrap();
+    let _ = unlock_token(&mut store, NOW, &ORIGIN_A);
+    let before = store.all_pairs();
     for req in [VaultRequest::Lock, unlock_req()] {
         let payload = req.to_cbor().unwrap();
         let mut rng = fill;
-        let out = process_message(&mut store, &payload, NOW + 1, &OTHER, &mut rng).unwrap();
-        assert!(VaultResponse::from_cbor(&out).is_ok());
-        assert_eq!(store.get(SECRET_DELEGATE_SESSION_KEY).unwrap(), before);
+        let out = process_message(&mut store, &payload, NOW + 1, &ORIGIN_A, &mut rng).unwrap();
+        let resp = VaultResponse::from_cbor(&out).expect("bare response");
+        assert!(is_invalid_error(&resp), "{resp:?}");
+        assert_eq!(store.all_pairs(), before);
     }
 }
 
 #[test]
-fn legacy_bare_create_vault_on_empty_store() {
+fn bare_create_vault_on_empty_store_is_refused() {
     let mut store = MemoryStore::default();
     let payload = VaultRequest::CreateVault {
         passphrase: PW.into(),
@@ -514,8 +537,8 @@ fn legacy_bare_create_vault_on_empty_store() {
     let mut rng = fill;
     let out = process_message(&mut store, &payload, NOW, &OTHER, &mut rng).unwrap();
     let resp = VaultResponse::from_cbor(&out).expect("bare response");
-    assert!(!matches!(resp, VaultResponse::Error { .. }), "{resp:?}");
-    assert!(store.get(SECRET_DELEGATE_SESSION_KEY).is_none());
+    assert!(is_invalid_error(&resp), "{resp:?}");
+    assert!(store.all_pairs().is_empty());
 }
 
 // ---- Criterion 15: re-issue ------------------------------------------------
@@ -523,8 +546,8 @@ fn legacy_bare_create_vault_on_empty_store() {
 #[test]
 fn reissue_keeps_issued_at_and_extends_expiry() {
     let mut store = seeded_store();
-    let t1 = unlock_token(&mut store, NOW, &OTHER);
-    let i1 = inspect_token(&store, &t1, &OTHER).unwrap();
+    let t1 = unlock_token(&mut store, NOW, &ORIGIN_A);
+    let i1 = inspect_token(&store, &t1, &ORIGIN_A).unwrap();
     assert_eq!(i1.issued_at, NOW);
     assert_eq!(i1.expires_at, NOW + 900);
 
@@ -532,7 +555,7 @@ fn reissue_keeps_issued_at_and_extends_expiry() {
     let r = call(&mut store, Some(t1.clone()), list_req(), later);
     let t2 = r.token.unwrap();
     assert_ne!(t1, t2);
-    let i2 = inspect_token(&store, &t2, &OTHER).unwrap();
+    let i2 = inspect_token(&store, &t2, &ORIGIN_A).unwrap();
     assert_eq!(i2.issued_at, NOW);
     assert_eq!(i2.expires_at, later + 900);
     assert_eq!(i2.kid, i1.kid);
@@ -556,9 +579,9 @@ fn issue_token_uses_fresh_nonce_each_time() {
 #[test]
 fn successful_unlock_rotates_ks() {
     let mut store = seeded_store();
-    let _ = unlock_token(&mut store, NOW, &OTHER);
+    let _ = unlock_token(&mut store, NOW, &ORIGIN_A);
     let k1 = ks(&store);
-    let _ = unlock_token(&mut store, NOW + 1, &OTHER);
+    let _ = unlock_token(&mut store, NOW + 1, &ORIGIN_A);
     let k2 = ks(&store);
     assert_ne!(k1.kid, k2.kid);
     assert_ne!(k1.key, k2.key);
@@ -567,8 +590,8 @@ fn successful_unlock_rotates_ks() {
 #[test]
 fn second_tab_unlock_kicks_first_tab() {
     let mut store = seeded_store();
-    let tab1 = unlock_token(&mut store, NOW, &OTHER);
-    let _tab2 = unlock_token(&mut store, NOW + 1, &OTHER);
+    let tab1 = unlock_token(&mut store, NOW, &ORIGIN_A);
+    let _tab2 = unlock_token(&mut store, NOW + 1, &ORIGIN_A);
     let r = call(&mut store, Some(tab1), list_req(), NOW + 2);
     assert!(is_locked_error(&r.resp));
 }
@@ -576,7 +599,7 @@ fn second_tab_unlock_kicks_first_tab() {
 #[test]
 fn failed_unlock_while_locked_does_not_rotate_ks() {
     let mut store = seeded_store();
-    let _ = unlock_token(&mut store, NOW, &OTHER);
+    let _ = unlock_token(&mut store, NOW, &ORIGIN_A);
     let _ = call(&mut store, None, VaultRequest::Lock, NOW + 1);
     let before = store.get(SECRET_DELEGATE_SESSION_KEY).unwrap();
     let r = call(
@@ -607,7 +630,7 @@ fn failed_unlock_on_fresh_store_creates_no_ks() {
 #[test]
 fn failed_unlock_while_unlocked_keeps_session_and_issued_at() {
     let mut store = seeded_store();
-    let t = unlock_token(&mut store, NOW, &OTHER);
+    let t = unlock_token(&mut store, NOW, &ORIGIN_A);
     let before = store.get(SECRET_DELEGATE_SESSION_KEY).unwrap();
     let r = call(
         &mut store,
@@ -618,7 +641,7 @@ fn failed_unlock_while_unlocked_keeps_session_and_issued_at() {
     assert!(matches!(r.resp, VaultResponse::Error { .. }), "{:?}", r.resp);
     assert_eq!(store.get(SECRET_DELEGATE_SESSION_KEY).unwrap(), before);
     let nt = r.token.expect("session kept, token re-issued");
-    let info = inspect_token(&store, &nt, &OTHER).unwrap();
+    let info = inspect_token(&store, &nt, &ORIGIN_A).unwrap();
     assert_eq!(info.issued_at, NOW);
     assert_eq!(info.expires_at, NOW + 100 + 900);
 }
@@ -635,7 +658,7 @@ fn envelope_create_vault_establishes_and_rotates() {
     assert!(!matches!(r.resp, VaultResponse::Error { .. }), "{:?}", r.resp);
     let t = r.token.expect("token after create");
     assert!(store.get(SECRET_DELEGATE_SESSION_KEY).is_some());
-    assert!(resume_from_token(&store, &t, NOW + 1, &OTHER).is_some());
+    assert!(resume_from_token(&store, &t, NOW + 1, &ORIGIN_A).is_some());
 }
 
 // ---- Criterion 17: v1 ------------------------------------------------------
@@ -654,7 +677,7 @@ fn v1_vault_unlock_has_no_token() {
 #[test]
 fn unsupported_envelope_version_rejected_without_touching_store() {
     let mut store = seeded_store();
-    let _ = unlock_token(&mut store, NOW, &OTHER);
+    let _ = unlock_token(&mut store, NOW, &ORIGIN_A);
     let before = store.durable_pairs();
     let payload = envelope(None, VaultRequest::Status, 2);
     let mut rng = fill;
