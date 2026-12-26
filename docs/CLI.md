@@ -35,8 +35,10 @@ Argon2id is ≥ 64 MiB. Unlocking on every `aegis search` is not acceptable.
 
 | Process | Role |
 |---|---|
-| `aegis agent [--foreground]` | Long-lived session. Holds `FileStore` + optional `ActiveSession`. Auto-locks after idle (default 300s). Listens on a user-only unix socket. |
+| `aegis agent [--foreground]` | Long-lived session. Holds `FileStore` + optional `ActiveSession`. Auto-locks after idle (default 300s), counted from the last request other than `status`. Listens on a user-only unix socket. |
 | Foreground commands | If the agent is running, send the request to it. Otherwise `status` / `create` / `import` / locked `export` are one-shot. `search` / `copy` / `get` on a locked vault return `ErrorCode::Locked` — they do not prompt+unlock+exit. |
+
+Each connection is served independently; vault requests run one at a time.
 
 `aegis unlock` starts the agent if needed, then unlocks it.
 

@@ -1122,6 +1122,315 @@ fn small_kdf_backup_previews_and_imports_at_normal_strength() {
     assert!(o.contains("Mail"), "{o}");
 }
 
+// ---------------------------------------------------------------------------
+// Agent idle time and concurrent connections
+// ---------------------------------------------------------------------------
+
+use std::os::unix::net::UnixStream;
+use std::process::{Child, Output};
+
+/// A foreground agent that is killed and reaped when dropped.
+struct Agent(Child);
+
+impl Drop for Agent {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn start_agent(h: &Harness, lock_after: u32, log: Option<&Path>) -> Agent {
+    let mut c = h.cmd();
+    c.args(["agent", "--foreground", "--lock-after", &lock_after.to_string()])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null());
+    match log {
+        Some(p) => {
+            c.env("RUST_LOG", "info").stdout(fs::File::create(p).unwrap());
+        }
+        None => {
+            c.stdout(Stdio::null());
+        }
+    }
+    let agent = Agent(c.spawn().unwrap());
+    let start = Instant::now();
+    while UnixStream::connect(h.runtime.join("agent.sock")).is_err() {
+        assert!(start.elapsed() < Duration::from_secs(30), "agent did not listen");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    agent
+}
+
+/// Run a command, killing it and failing if it outlives `limit`.
+fn bounded(mut c: Command, limit: Duration) -> Output {
+    c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = c.spawn().unwrap();
+    let start = Instant::now();
+    while child.try_wait().unwrap().is_none() {
+        if start.elapsed() > limit {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("command did not finish within {limit:?}: {c:?}");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    child.wait_with_output().unwrap()
+}
+
+const QUICK: Duration = Duration::from_secs(10);
+const SLOW: Duration = Duration::from_secs(90);
+
+fn text(out: &Output) -> String {
+    format!(
+        "status={:?} stdout={} stderr={}",
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+}
+
+fn bounded_run(h: &Harness, args: &[&str]) -> Output {
+    let mut c = h.cmd();
+    c.args(args);
+    bounded(c, QUICK)
+}
+
+fn bounded_unlock(h: &Harness) -> Output {
+    let mut c = h.cmd();
+    c.arg("--passphrase-file").arg(&h.pwfile).arg("unlock");
+    bounded(c, SLOW)
+}
+
+fn bounded_status(h: &Harness) -> String {
+    let out = bounded_run(h, &["--json", "status"]);
+    assert!(out.status.success(), "status: {}", text(&out));
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+fn created_vault() -> Harness {
+    let h = Harness::new();
+    let (c, o, e) = h.run_pw(&["create"], &h.pwfile);
+    assert_eq!(c, 0, "create: {e} {o}");
+    h
+}
+
+fn unlock_ok(h: &Harness) {
+    let out = bounded_unlock(h);
+    assert!(out.status.success(), "unlock: {}", text(&out));
+}
+
+fn connect_sending(h: &Harness, bytes: &[u8]) -> UnixStream {
+    let mut s = UnixStream::connect(h.runtime.join("agent.sock")).expect("connect");
+    s.write_all(bytes).unwrap();
+    s
+}
+
+/// Give the agent a moment to accept a connection made just before.
+fn let_agent_accept() {
+    std::thread::sleep(Duration::from_millis(200));
+}
+
+/// Poll `status` until it reports a locked vault, running `between` each time.
+fn assert_locks_while_polling_status(h: &Harness, mut between: impl FnMut()) {
+    let start = Instant::now();
+    loop {
+        between();
+        if bounded_status(h).contains("\"unlocked\":false") {
+            return;
+        }
+        assert!(start.elapsed() < Duration::from_secs(15), "vault stayed unlocked");
+        std::thread::sleep(Duration::from_millis(300));
+    }
+}
+
+#[test]
+fn status_requests_do_not_extend_the_idle_time() {
+    let h = created_vault();
+    let _agent = start_agent(&h, 2, None);
+    unlock_ok(&h);
+    let first = bounded_status(&h);
+    assert!(first.contains("\"unlocked\":true"), "{first}");
+    assert_locks_while_polling_status(&h, || {});
+}
+
+#[test]
+fn first_status_after_the_idle_time_reports_locked() {
+    let h = created_vault();
+    let _agent = start_agent(&h, 1, None);
+    unlock_ok(&h);
+    std::thread::sleep(Duration::from_millis(1500));
+    let status = bounded_status(&h);
+    assert!(status.contains("\"unlocked\":false"), "{status}");
+}
+
+#[test]
+fn other_requests_extend_the_idle_time() {
+    let h = created_vault();
+    let _agent = start_agent(&h, 4, None);
+    unlock_ok(&h);
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(8) {
+        let out = bounded_run(&h, &["search"]);
+        assert!(out.status.success(), "after {:?}: {}", start.elapsed(), text(&out));
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    let status = bounded_status(&h);
+    assert!(status.contains("\"unlocked\":true"), "{status}");
+}
+
+#[test]
+fn requests_with_error_responses_extend_the_idle_time() {
+    let h = created_vault();
+    let _agent = start_agent(&h, 4, None);
+    unlock_ok(&h);
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(8) {
+        let (_, o, e) = h.rpc_line(r#"{"op":"get_entry","id":"00000000000000000000000000000000"}"#);
+        assert!(o.contains("\"type\":\"error\""), "{o} {e}");
+        assert!(!o.contains("\"code\":\"locked\""), "after {:?}: {o}", start.elapsed());
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    let status = bounded_status(&h);
+    assert!(status.contains("\"unlocked\":true"), "{status}");
+}
+
+#[test]
+fn agent_answers_while_another_client_is_idle() {
+    let h = created_vault();
+    let _agent = start_agent(&h, 300, None);
+    let _idle = connect_sending(&h, b"");
+    let_agent_accept();
+    let status = bounded_status(&h);
+    assert!(status.contains("\"has_vault\":true"), "{status}");
+}
+
+#[test]
+fn agent_answers_while_clients_have_sent_part_of_a_frame() {
+    let h = created_vault();
+    let _agent = start_agent(&h, 300, None);
+    let mut part_of_body = 100u32.to_le_bytes().to_vec();
+    part_of_body.extend_from_slice(b"abc");
+
+    {
+        let _one = connect_sending(&h, &part_of_body);
+        let_agent_accept();
+        bounded_status(&h);
+    }
+
+    let _several = [
+        connect_sending(&h, b""),
+        connect_sending(&h, &[100, 0]),
+        connect_sending(&h, &100u32.to_le_bytes()),
+        connect_sending(&h, &part_of_body),
+        connect_sending(&h, &part_of_body),
+        connect_sending(&h, b""),
+    ];
+    let_agent_accept();
+    for _ in 0..3 {
+        bounded_status(&h);
+    }
+}
+
+#[test]
+fn agent_auto_locks_while_a_client_is_idle() {
+    let h = created_vault();
+    let log = h._tmp.0.join("agent.log");
+    let _agent = start_agent(&h, 3, Some(&log));
+    unlock_ok(&h);
+    let lock_lines = || {
+        fs::read_to_string(&log)
+            .unwrap_or_default()
+            .lines()
+            .filter(|l| l.contains("vault request") && l.contains("\"lock\""))
+            .count()
+    };
+    let before = lock_lines();
+    let _idle = connect_sending(&h, b"");
+    // No further request: any lock from here on is the idle timer's.
+    let start = Instant::now();
+    while lock_lines() == before {
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "no auto-lock: {}",
+            fs::read_to_string(&log).unwrap_or_default()
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let out = bounded_run(&h, &["search"]);
+    assert!(!out.status.success(), "{}", text(&out));
+    assert!(text(&out).contains("Locked") || text(&out).contains("\"code\":\"locked\""), "{}", text(&out));
+}
+
+#[test]
+fn unlock_search_and_lock_work_while_a_client_is_idle() {
+    let h = created_vault();
+    let _agent = start_agent(&h, 300, None);
+    let _idle = connect_sending(&h, b"");
+    let_agent_accept();
+    unlock_ok(&h);
+    let out = bounded_run(&h, &["search"]);
+    assert!(out.status.success(), "search: {}", text(&out));
+    let out = bounded_run(&h, &["lock"]);
+    assert!(out.status.success(), "lock: {}", text(&out));
+    let status = bounded_status(&h);
+    assert!(status.contains("\"unlocked\":false"), "{status}");
+}
+
+/// Frames the agent rejects, then connections that end early.
+fn send_bad_frames(h: &Harness) {
+    let zero = 0u32.to_le_bytes();
+    let too_large = u32::MAX.to_le_bytes();
+    let undecodable = [3, 0, 0, 0, 0xff, 0xff, 0xff];
+    let short_body = [100, 0, 0, 0, 1, 2, 3];
+    for bytes in [&zero[..], &too_large[..], &undecodable[..], &short_body[..], &[100, 0][..], &[][..]] {
+        drop(connect_sending(h, bytes));
+    }
+}
+
+#[test]
+fn agent_answers_after_an_invalid_frame() {
+    let h = created_vault();
+    let mut agent = start_agent(&h, 300, None);
+    unlock_ok(&h);
+    for _ in 0..3 {
+        send_bad_frames(&h);
+        let_agent_accept();
+        let status = bounded_status(&h);
+        assert!(status.contains("\"unlocked\":true"), "{status}");
+    }
+    assert!(agent.0.try_wait().unwrap().is_none(), "agent exited");
+}
+
+#[test]
+fn invalid_and_incomplete_frames_do_not_extend_the_idle_time() {
+    let h = created_vault();
+    let _agent = start_agent(&h, 3, None);
+    unlock_ok(&h);
+    assert_locks_while_polling_status(&h, || send_bad_frames(&h));
+}
+
+#[test]
+fn interrupted_agent_exits_while_a_client_is_idle() {
+    let h = created_vault();
+    let mut agent = start_agent(&h, 300, None);
+    unlock_ok(&h);
+    let _idle = connect_sending(&h, b"");
+    let_agent_accept();
+    // SAFETY: the pid belongs to a child that has not been reaped.
+    let rc = unsafe { libc::kill(agent.0.id() as libc::pid_t, libc::SIGINT) };
+    assert_eq!(rc, 0, "kill");
+    let start = Instant::now();
+    let status = loop {
+        if let Some(s) = agent.0.try_wait().unwrap() {
+            break s;
+        }
+        assert!(start.elapsed() < QUICK, "agent did not exit");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert!(status.success(), "{status:?}");
+    assert!(!h.runtime.join("agent.sock").exists(), "socket left behind");
+}
+
 #[test]
 fn other_below_floor_backups_are_refused() {
     let (_src, file, bpw) = small_kdf_backup(1024);
