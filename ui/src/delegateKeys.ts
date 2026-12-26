@@ -7,6 +7,7 @@
  */
 
 import { bs58Decode, delegateInstanceKey, type DelegateTarget } from "./delegateHistory";
+import { loopbackHost } from "./loopback";
 import { instanceIdB58 } from "./vaultSync";
 
 export type DelegateHashFile = {
@@ -92,7 +93,8 @@ export async function resolveDelegateKeys(opts: {
   return null;
 }
 
-/** The ?ws= value in dev builds, otherwise null. */
+/** The ?ws= host in dev builds when it is loopback, otherwise null. */
 export function wsOverride(dev: boolean, search: string): string | null {
-  return (dev && new URLSearchParams(search).get("ws")) || null;
+  const ws = dev ? new URLSearchParams(search).get("ws") : null;
+  return ws === null ? null : loopbackHost(ws);
 }

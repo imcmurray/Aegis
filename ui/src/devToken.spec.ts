@@ -4,6 +4,7 @@
 
 import { DevVaultClient } from "./devClient";
 import { DEV_TOKEN_HEADER, devToken, tokenFromHash } from "./devToken";
+import { loopbackBase } from "./loopback";
 
 function assert(cond: unknown, msg: string): asserts cond {
   if (!cond) throw new Error(`assert failed: ${msg}`);
@@ -147,7 +148,7 @@ function storageThrows(name: string, get: () => unknown): void {
 }
 
 async function client(): Promise<void> {
-  const base = "http://client.test:1";
+  const base = "http://127.0.0.1:18081";
   const vault = new DevVaultClient(base);
   loc.search = "?mode=dev";
   loc.hash = "";
@@ -176,7 +177,7 @@ async function client(): Promise<void> {
   assert(!res.message.includes("bad response"), "401 is not decoded");
   assert(!res.message.includes(B), "no token in message");
 
-  const none = await new DevVaultClient("http://notoken.test:1").request({ op: "status" });
+  const none = await new DevVaultClient("http://127.0.0.1:18082").request({ op: "status" });
   assert(!(header in lastSent().headers), "no token for another base");
   assert(none.type === "error" && /print/i.test(none.message), "401 without a token");
 
@@ -196,7 +197,168 @@ async function client(): Promise<void> {
   assert(!logged.some((l) => l.includes(A) || l.includes(B)), "no token in console output");
 }
 
+function baseUrls(): void {
+  for (const [input, expected] of [
+    ["http://127.0.0.1:8787", "http://127.0.0.1:8787"],
+    ["http://127.0.0.1:8799/", "http://127.0.0.1:8799"],
+    ["http://127.0.0.2:8787", "http://127.0.0.2:8787"],
+    ["http://127.255.255.254:8787", "http://127.255.255.254:8787"],
+    ["http://localhost:8788", "http://localhost:8788"],
+    ["HTTP://LOCALHOST:8787", "http://localhost:8787"],
+    ["http://[::1]:8787", "http://[::1]:8787"],
+    ["http://[0:0:0:0:0:0:0:1]:8787", "http://[::1]:8787"],
+    ["http://127.1:8787", "http://127.0.0.1:8787"],
+    ["https://localhost:8443", "https://localhost:8443"],
+    ["http://localhost:5173/dev-vault", "http://localhost:5173/dev-vault"],
+    ["http://localhost:5173/dev-vault//", "http://localhost:5173/dev-vault"],
+  ] as const) {
+    same(loopbackBase(input), expected, `base of ${input}`);
+  }
+  for (const bad of [
+    "",
+    "1",
+    "/dev-vault",
+    "127.0.0.1:8787",
+    "localhost:8787",
+    "http://",
+    "ftp://127.0.0.1",
+    "ws://127.0.0.1:8787",
+    "http://0.0.0.0:8787",
+    "http://[::]:8787",
+    "http://[::ffff:127.0.0.1]:8787",
+    "http://128.0.0.1:8787",
+    "http://192.168.1.10:8787",
+    "http://peer.example:8787",
+    "http://localhost.example",
+    "http://127.0.0.1.example",
+    "http://a.localhost",
+    "http://localhost.:8787",
+    "http://127.0.0.1@peer.example",
+    "http://user@127.0.0.1:8787",
+    "http://:secret@127.0.0.1:8787",
+    "http://127.0.0.1:8787/?a=1",
+    "http://127.0.0.1:8787/#a",
+  ]) {
+    same(loopbackBase(bad), null, `no base for ${JSON.stringify(bad)}`);
+  }
+}
+
+const C = "c3".repeat(32);
+const PEER = "http://peer.example:8787";
+
+async function assertRefused(make: () => DevVaultClient, what: string): Promise<void> {
+  const hash = `#devToken=${C}`;
+  loc.hash = hash;
+  const sentBefore = sent.length;
+  const sessionBefore = JSON.stringify([...session.items]);
+  const localBefore = local.items.size;
+  const replacedBefore = replaced.length;
+
+  const res = await make().request({ op: "status" });
+
+  same(sent.length, sentBefore, `${what}: no fetch`);
+  assert(res.type === "error", `${what}: error response, got ${res.type}`);
+  same(res.code, "internal", `${what}: code`);
+  for (const part of ["loopback", "devUrl", "http://127.0.0.1:8787"]) {
+    assert(res.message.includes(part), `${what}: message names ${part}: ${res.message}`);
+  }
+  assert(!res.message.includes(C), `${what}: no token in message`);
+  same(loc.hash, hash, `${what}: address unchanged`);
+  same(replaced.length, replacedBefore, `${what}: no history change`);
+  same(JSON.stringify([...session.items]), sessionBefore, `${what}: sessionStorage unchanged`);
+  same(local.items.size, localBefore, `${what}: localStorage unchanged`);
+}
+
+async function addresses(): Promise<void> {
+  status = 200;
+  const query = (name: string, value: string) =>
+    `?mode=dev&${name}=${encodeURIComponent(value)}`;
+
+  for (const search of [
+    `?mode=dev&devUrl=${PEER}`,
+    `?mode=dev&dev=${PEER}`,
+    query("devUrl", "http://0.0.0.0:8787"),
+    query("devUrl", "/dev-vault"),
+    "?mode=dev&devUrl=",
+    // `devUrl` takes precedence over `dev`, whatever its value.
+    `?mode=dev&devUrl=${PEER}&dev=http://127.0.0.1:8799`,
+  ]) {
+    loc.search = search;
+    await assertRefused(() => new DevVaultClient(), search);
+  }
+
+  loc.search = "?mode=dev";
+  for (const base of [PEER, "http://127.0.0.1.example:8787", ""]) {
+    await assertRefused(() => new DevVaultClient(base), `argument ${JSON.stringify(base)}`);
+  }
+
+  const sentBefore = sent.length;
+  for (const base of [PEER, "http://localhost.example", "/dev-vault", ""]) {
+    same(await DevVaultClient.probe(base), false, `probe of ${JSON.stringify(base)}`);
+  }
+  same(sent.length, sentBefore, "no fetch from a refused probe");
+
+  loc.hash = `#devToken=${C}`;
+  same(await DevVaultClient.probe(), true, "probe of the default base");
+  same(lastSent().url, "http://127.0.0.1:8787/health", "default probe URL");
+  assert(!(header in lastSent().headers), "probe sends no token");
+  same(loc.hash, `#devToken=${C}`, "probe leaves the fragment");
+  same(await DevVaultClient.probe("HTTP://LOCALHOST:8788/"), true, "probe, other spelling");
+  same(lastSent().url, "http://localhost:8788/health", "normalised probe URL");
+
+  const sends = async (make: () => DevVaultClient, url: string) => {
+    loc.hash = `#devToken=${C}`;
+    const before = sent.length;
+    await make().request({ op: "status" });
+    same(sent.length, before + 1, `one request to ${url}`);
+    same(lastSent().url, url, "request URL");
+    same(lastSent().headers[header], C, `token sent to ${url}`);
+  };
+
+  loc.search = "?mode=dev";
+  await sends(() => new DevVaultClient(), "http://127.0.0.1:8787/v1/vault");
+  loc.search = "?mode=dev&dev=http://127.0.0.1:8798";
+  await sends(() => new DevVaultClient(), "http://127.0.0.1:8798/v1/vault");
+  loc.search = `?mode=dev&devUrl=http://127.0.0.1:8799&dev=${PEER}`;
+  await sends(() => new DevVaultClient(), "http://127.0.0.1:8799/v1/vault");
+  loc.search = "?mode=dev";
+  await sends(
+    () => new DevVaultClient("HTTP://LOCALHOST:8787/"),
+    "http://localhost:8787/v1/vault",
+  );
+  await sends(
+    () => new DevVaultClient("http://localhost:5173/dev-vault/"),
+    "http://localhost:5173/dev-vault/v1/vault",
+  );
+  await sends(() => new DevVaultClient("http://[::1]:8787"), "http://[::1]:8787/v1/vault");
+
+  define("fetch", () => async () => {
+    throw new TypeError("fetch failed");
+  });
+  const down = await new DevVaultClient("http://127.0.0.1:18083").request({ op: "status" });
+  assert(down.type === "error" && /unreachable/i.test(down.message), "unreachable message");
+  same(await DevVaultClient.probe("http://127.0.0.1:18083"), false, "probe, unreachable");
+
+  assert(!logged.some((l) => l.includes(C)), "no token in console output");
+}
+
+async function buildIndependent(): Promise<void> {
+  const fsName: string = "node:fs";
+  const fs = (await import(/* @vite-ignore */ fsName)) as {
+    readFileSync(p: URL, enc: "utf8"): string;
+  };
+  for (const file of ["./loopback.ts", "./devClient.ts"]) {
+    const text = fs.readFileSync(new URL(file, import.meta.url), "utf8");
+    assert(!text.includes("import.meta.env"), `${file} has no build check`);
+  }
+}
+
 async function main(): Promise<void> {
+  // A run that stops before the last check must not exit successfully.
+  const proc = (globalThis as unknown as { process: { exitCode?: number } }).process;
+  proc.exitCode = 1;
+  await buildIndependent();
+  baseUrls();
   parsing();
   keeping();
   storageThrows("methods", () => ({
@@ -211,6 +373,8 @@ async function main(): Promise<void> {
     throw new Error("denied");
   });
   await client();
+  await addresses();
+  proc.exitCode = 0;
 }
 
 void main();

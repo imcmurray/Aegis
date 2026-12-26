@@ -4,6 +4,7 @@
 
 import { delegateKeysFromHashFile, resolveDelegateKeys, wsOverride } from "./delegateKeys";
 import { bs58Decode, delegateInstanceKey } from "./delegateHistory";
+import { loopbackHost } from "./loopback";
 import { instanceIdB58 } from "./vaultSync";
 
 function assert(cond: unknown, msg: string): asserts cond {
@@ -38,7 +39,7 @@ const urlKey = instanceIdB58(new Uint8Array(32).fill(7));
 const urlHash = instanceIdB58(new Uint8Array(32).fill(8));
 const storedKey = instanceIdB58(new Uint8Array(32).fill(9));
 const storedHash = instanceIdB58(new Uint8Array(32).fill(10));
-const search = `?mode=freenet&delegateKey=${urlKey}&codeHash=${urlHash}&ws=evil.example:1`;
+const search = `?mode=freenet&delegateKey=${urlKey}&codeHash=${urlHash}&ws=127.0.0.1:7510`;
 const storageGet = (k: string): string | null =>
   k === "aegis.delegateKey" ? storedKey : k === "aegis.codeHash" ? storedHash : null;
 
@@ -66,6 +67,54 @@ async function main(): Promise<void> {
   );
   assert(delegateKeysFromHashFile(null) === null, "null hash file");
   assert(delegateKeysFromHashFile({ code_hash_b58: "x" }) === null, "no hash bytes");
+
+  // Peer address: `host[:port]` for loopback hosts, otherwise null.
+  const accepted = [
+    ["127.0.0.1:7509", "127.0.0.1:7509"],
+    ["ws://127.0.0.1:7509", "127.0.0.1:7509"],
+    ["WSS://127.0.0.1:7509", "127.0.0.1:7509"],
+    ["127.0.0.1:7509/x", "127.0.0.1:7509"],
+    ["127.0.0.2:7509", "127.0.0.2:7509"],
+    ["127.1:7509", "127.0.0.1:7509"],
+    ["localhost:7509", "localhost:7509"],
+    ["LOCALHOST:7509", "localhost:7509"],
+    ["[::1]:7509", "[::1]:7509"],
+    ["127.0.0.1:443", "127.0.0.1:443"],
+  ] as const;
+  const refused = [
+    "",
+    "peer.example:1",
+    "ws://peer.example:1",
+    "WSS://peer.example:1",
+    "0.0.0.0:7509",
+    "[::]:7509",
+    "[::ffff:127.0.0.1]:7509",
+    "192.168.1.10:7509",
+    "127.0.0.1.example:7509",
+    "localhost.example:7509",
+    "a.localhost:7509",
+    "localhost.:7509",
+    "127.0.0.1@peer.example",
+    "user@127.0.0.1:7509",
+    ":secret@127.0.0.1:7509",
+    "peer.example\\@127.0.0.1",
+    "peer.example/127.0.0.1",
+    "http://127.0.0.1:7509",
+    "127.0.0.1:notaport",
+  ];
+  const wsSearch = (value: string) => `?mode=freenet&ws=${encodeURIComponent(value)}`;
+  for (const [input, host] of accepted) {
+    same(loopbackHost(input), host, `host of ${input}`);
+    same(wsOverride(true, wsSearch(input)), host, `dev ?ws=${input}`);
+    same(wsOverride(false, wsSearch(input)), null, `production ?ws=${input}`);
+  }
+  for (const input of refused) {
+    same(loopbackHost(input), null, `no host for ${JSON.stringify(input)}`);
+    same(wsOverride(true, wsSearch(input)), null, `dev ?ws=${JSON.stringify(input)}`);
+    same(wsOverride(false, wsSearch(input)), null, `production ?ws=${JSON.stringify(input)}`);
+  }
+  same(wsOverride(true, "?ws=127.0.0.1:7510"), "127.0.0.1:7510", "dev loopback ?ws=");
+  same(wsOverride(true, "?ws=peer.example:1"), null, "dev non-loopback ?ws=");
 
   // 16: production returns exactly the shipped keys.
   const read: string[] = [];
@@ -98,7 +147,7 @@ async function main(): Promise<void> {
   });
   assert(dev?.keyB58 === urlKey && dev.hashB58 === urlHash, "dev: URL pair wins");
   same(dev.keyBytes, [...bs58Decode(urlKey)], "dev: URL key bytes");
-  assert(wsOverride(true, search) === "evil.example:1", "dev honours ?ws=");
+  assert(wsOverride(true, search) === "127.0.0.1:7510", "dev honours ?ws=");
   assert(wsOverride(true, "?mode=dev") === null, "dev without ?ws=");
 
   for (const partial of ["", `?delegateKey=${urlKey}`, `?codeHash=${urlHash}`]) {

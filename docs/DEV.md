@@ -76,7 +76,9 @@ port because 5173 is busy, free 5173.
 
 The server listens on loopback. Another address in `AEGIS_DEV_ADDR` needs
 `cargo run -p aegis-dev-vault-server -- --allow-non-loopback`; the flag does not
-widen the accepted UI origins.
+widen the accepted UI origins. The web UI connects to loopback addresses only
+(`localhost`, `127.0.0.0/8`, `[::1]`), so it does not connect to a UI URL whose
+`devUrl` is another address.
 
 A new data directory is created with mode 0700. An existing one keeps its mode,
 and the server warns if group or others have access (`chmod 700 <dir>`).
@@ -170,6 +172,7 @@ Use `?mode=dev` for UI work.
 
 The `?delegateKey=&codeHash=`, `?ws=` and `localStorage`
 (`aegis.delegateKey` / `aegis.codeHash`) overrides work in dev builds only.
+`?ws=` takes a loopback host only.
 Production builds use only the delegate named in the hash file they ship.
 
 Delegate messages use **CBOR** `VaultRequest` / `VaultResponse` (same as the dev server).

@@ -119,7 +119,7 @@ location.href = "/?mode=freenet";
 | `/?mode=dev` | Local HTTP vault (recommended day-to-day); open the URL the server prints |
 | `/v1/contract/web/<CONTRACT_KEY>/` | Freenet peer + delegate (web container) |
 | `/v1/contract/web/<CONTRACT_KEY>/?register=1` | Force-register the shipped WASM |
-| `/?mode=freenet&ws=127.0.0.1:7509` | Explicit peer host (dev build; `Status` only) |
+| `/?mode=freenet&ws=127.0.0.1:7509` | Explicit peer host, loopback only (dev build; `Status` only) |
 
 Badge should read **`freenet delegate`** when keys work and the peer answers.
 

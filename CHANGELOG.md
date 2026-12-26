@@ -27,6 +27,7 @@
 - The delegate WASM hash changes.
 - `aegis-dev-vault-server` serves the local Vite UI only: it checks `Host` and `Origin`, requires a per-start token for vault requests (open the UI URL it prints), listens on loopback unless `--allow-non-loopback` is given, and creates its data directory with mode 0700.
 - The native CLI always creates vaults and backups with normal-strength Argon2id (64 MiB, t=3). An existing vault with a smaller KDF still opens, with a warning, and the new `aegis change-passphrase` re-wraps it at normal strength.
+- The web UI connects to the dev server (`?devUrl=`) and, in dev builds, to a `?ws=` node at loopback addresses only (`localhost`, `127.0.0.0/8`, `[::1]`).
 
 ### Security
 
