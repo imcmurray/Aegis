@@ -2,20 +2,44 @@
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-12-26
+
+Crypto suites, wire formats and the CLI protocol (`1`) are unchanged.
+
+**Upgrading a Freenet vault:** the vault delegate moves to `AGTC5ZPscSGndGvPT2A9W9KoxCbDn1BAdxsFTYeTwTEK`. Open Aegis on your node, choose **Upgrade your vault** and enter your passphrase. The previous delegate `e5Uy…` is in the upgrade history and exports the vault with its identity, so the vault ID, entries and sync contract stay the same. The VaultSync (`7cFe…`) and link-drop (`7NMw…`) contracts are pinned and do not move.
+
 ### Fixed
 
 - A device that was offline while another device synced several times catches up on its next sync, including devices that are behind today. No reset or migration is needed.
 - Sync merges the two vaults in every case, so entries added on either device are kept and deletions on either device stay deleted. Folder deletions are now recorded and carried to other devices.
 - Only revisions that verify for this vault are stored, and the published state holds only revisions for the current sync identity.
 - A refused revision shows in the sync result: the action is `"refused"` when nothing else happened, and the detail gives the count.
-- Wire formats, crypto suites and the pinned contracts are unchanged. The delegate WASM hash changes.
+- The web UI clears a copied secret from the clipboard after 30 seconds also when the browser does not allow reading the clipboard. If the browser does not allow the write either, a notice is shown and the clipboard is cleared on the next click or key press.
+- Sync reads only the leading CBOR item of the remote state, up to 16 MiB, ignores any bytes after it, and publishes the state without them.
+- The CLI agent's auto-lock counts idle time from the last request other than `status`, and each client connection is served independently, so an idle connection does not delay other clients or auto-lock.
 
 ### Changed
 
+- On Freenet, a vault belongs to the Aegis web app it was created or last unlocked in; other apps get only `status`. A vault moved from 2.0.2 is adopted at its next successful unlock. 2.0.2 shipped the same delegate as 2.0.1 (`e5Uy…`).
+- If Aegis moves to a new web-container id, unlocking offers to move the vault: enter the current passphrase and confirm in the Freenet prompt.
+- On Freenet, replacing a vault from a backup asks for its current passphrase.
+- The delegate takes requests only in the IPC envelope from a web app (bare `status` excepted). Vite with `?mode=freenet` can no longer open a delegate vault; publish the web container to a local node to test.
+- Production builds use only the delegate named in the hash file they ship. `?delegateKey=`, `?codeHash=`, `?ws=` and stored delegate keys work in dev builds only.
 - The footer's "freenet" link and the Settings button open Aegis's Freenet web container (through freenet.org's open-on-your-node link), not `?mode=freenet`, which cannot work from GitHub Pages because the node refuses WebSockets from that origin. Labels say "Aegis on Freenet" rather than "Freenet mode".
+- GitHub Pages deploys only after the CI workflow (tests and audits) passes for the same commit, and only the deploy job holds deploy permissions.
+- The attested CLI is built without a restored cargo cache.
+- Every workflow action is pinned to a commit SHA.
+- An existing vault accepts only its current Recovery Kit, compared with the record it stores, and none after a revoke. This applies to setting a new passphrase with a kit and to the kit proof for replacing a vault. A refusal reads "this kit is no longer valid for this vault".
+- Restoring on an empty install (kit, secret and backup) is unchanged.
+- Revoking or regenerating a Recovery Kit keeps the same vault keys until they are rotated. The UI says so and offers key rotation right after either action.
+- After a key rotation that keeps or mints a recovery secret, the UI downloads the new kit file.
+- `aegis-dev-vault-server` serves the local Vite UI only: it checks `Host` and `Origin`, requires a per-start token for vault requests (open the UI URL it prints), listens on loopback unless `--allow-non-loopback` is given, and creates its data directory with mode 0700.
+- The native CLI always creates vaults and backups with normal-strength Argon2id (64 MiB, t=3). An existing vault with a smaller KDF still opens, with a warning, and the new `aegis change-passphrase` re-wraps it at normal strength.
+- The web UI connects to the dev server (`?devUrl=`) and, in dev builds, to a `?ws=` node at loopback addresses only (`localhost`, `127.0.0.0/8`, `[::1]`).
 
 ### Security
 
+- Updated crates: `serde_json` 1.0.157, `serde` 1.0.230, `pin-project-lite` 0.2.19, and `ctutils` 0.4.9 in the fuzz workspace. Updated npm packages: `ws` 8.23.4 (an optional dependency of the Freenet library), and for development only `vite` 6.4.6, `nanoid` 3.3.20 and `source-map-js` 1.3.0. The crypto pins and both contract addresses are unchanged: the shipped contracts are the pinned binaries.
 - `curve25519-dalek` 4.1.3 (RUSTSEC-2026-0620, AVX-512 backend arithmetic bug) is ignored in `deny.toml` and `.cargo/audit.toml`, with the reason recorded. Not reachable: on 4.x that backend is compiled only by a nightly rustc, Aegis pins stable 1.98.1 and sets no backend cfg, and the WASM builds have no AVX-512 code. The fix (5.1.0) is not yet accepted by `ed25519-dalek` 2.2.0 or `x25519-dalek` 2.0.1; remove the ignore when they move to 5.x.
 
 ## [2.0.2] - 2026-11-27

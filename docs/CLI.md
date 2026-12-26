@@ -9,7 +9,7 @@ Install the **attested** linux-x86_64 CLI from the matching GitHub Release
 provenance attested). omarchy-aegis refuses any other binary.
 
 ```bash
-tag=v2.0.2
+tag=v2.1.0
 base=https://github.com/imcmurray/Aegis/releases/download/$tag
 dir="${XDG_RUNTIME_DIR:?}/aegis-cli-$$"
 mkdir -p "$dir"
@@ -35,8 +35,10 @@ Argon2id is ≥ 64 MiB. Unlocking on every `aegis search` is not acceptable.
 
 | Process | Role |
 |---|---|
-| `aegis agent [--foreground]` | Long-lived session. Holds `FileStore` + optional `ActiveSession`. Auto-locks after idle (default 300s). Listens on a user-only unix socket. |
+| `aegis agent [--foreground]` | Long-lived session. Holds `FileStore` + optional `ActiveSession`. Auto-locks after idle (default 300s), counted from the last request other than `status`. Listens on a user-only unix socket. |
 | Foreground commands | If the agent is running, send the request to it. Otherwise `status` / `create` / `import` / locked `export` are one-shot. `search` / `copy` / `get` on a locked vault return `ErrorCode::Locked` — they do not prompt+unlock+exit. |
+
+Each connection is served independently; vault requests run one at a time.
 
 `aegis unlock` starts the agent if needed, then unlocks it.
 
@@ -68,6 +70,8 @@ Never on argv, in the environment, or in the process title.
 
 Import honors D18: backup passphrase ≠ new live-vault passphrase (`--backup-passphrase-file` and `--new-passphrase-file`).
 
+`aegis change-passphrase` reads the current passphrase from `--passphrase-file` and the new one from `--new-passphrase-file`, or prompts on a tty (the new one twice). The file rules above apply to both; if both are `-`, the first stdin line is the current passphrase and the second is the new one. It needs an unlocked agent (`aegis unlock` first).
+
 ## JSON / CBOR contract
 
 `--json` and `aegis rpc` use the same serde tags as `common/src/messages.rs`:
@@ -89,6 +93,7 @@ Agent socket: length-prefixed CBOR (`u32` little-endian length, then `VaultReque
 
 ```
 aegis status | create | unlock | lock
+aegis change-passphrase [--passphrase-file <current>] [--new-passphrase-file <new>]
 aegis agent [--foreground] [--lock-after <secs>]
 aegis agent status | stop
 aegis search [query]
@@ -127,13 +132,17 @@ Clipboard is wiped after **30 seconds** (`CLIPBOARD_CLEAR_SECONDS`) unless `--no
 
 ## KDF
 
-Default `create` is production Argon2id (64 MiB, t=3). Tests/smoke:
+Every build of the CLI creates vaults and backups with Argon2id at 64 MiB, t=3.
+
+An existing vault with a smaller KDF opens with a warning on stderr. Run `aegis unlock`, then `aegis change-passphrase`, to re-wrap it. The new passphrase must differ from the current one.
+
+The change rewrites the live vault's envelope only. Separate copies of the vault files, and backups exported earlier, keep the KDF they were written with, so export a new backup afterwards.
+
+Smoke test:
 
 ```
-AEGIS_KDF=test cargo run -p aegis-cli -- --data-dir /tmp/aegis-smoke create
+cargo run -p aegis-cli -- --data-dir /tmp/aegis-smoke create
 ```
-
-`AEGIS_KDF=test` is for the native CLI / unit tests only. Browser WASM create still ignores it and uses `generate_v2()`.
 
 ## Logging
 

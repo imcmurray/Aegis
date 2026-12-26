@@ -352,11 +352,9 @@ pub fn decode_cbor<T: for<'de> Deserialize<'de>>(bytes: &[u8]) -> Result<T, Stri
 /// Decode v2 sync CBOR. Magic-framed files use D10 `AEGIS_SYNC_V2 || 0x02`.
 /// Other Aegis magics (including the Freenet app id `AEGIS_VAULT_SYNC_V2`) are
 /// not file magic and are rejected before CBOR. Secret-store snapshots are
-/// raw CBOR without a prefix.
+/// raw CBOR without a prefix. Only the leading CBOR item is read; it must fit
+/// in [`crate::sync_types::MAX_SYNC_STATE`], and bytes after it are ignored.
 pub fn decode_state_v2(bytes: &[u8]) -> Result<VaultSyncStateV2, CryptoError> {
-    if bytes.len() > crate::crypto::backup::MAX_BACKUP_FILE {
-        return Err(CryptoError::ResourceLimit);
-    }
     let cbor = if bytes.starts_with(MAGIC_SYNC_V2) {
         decode_sync_v2(bytes)?
     } else if looks_like_other_aegis_magic(bytes) {
@@ -364,9 +362,7 @@ pub fn decode_state_v2(bytes: &[u8]) -> Result<VaultSyncStateV2, CryptoError> {
     } else {
         bytes
     };
-    let state: VaultSyncStateV2 =
-        ciborium::from_reader(cbor).map_err(|e| CryptoError::Serde(e.to_string()))?;
-    Ok(state)
+    crate::sync_types::decode_leading_item(cbor)
 }
 
 fn looks_like_other_aegis_magic(bytes: &[u8]) -> bool {

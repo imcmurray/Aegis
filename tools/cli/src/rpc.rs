@@ -1,10 +1,8 @@
 //! JSON-lines and length-prefixed CBOR on the agent socket.
 
 use crate::paths::MAX_RPC_FRAME;
-use aegis_common::crypto::Argon2ParamsV2;
 use aegis_common::file_store::FileStore;
 use aegis_common::messages::{VaultRequest, VaultResponse};
-use aegis_common::session_v2::VaultSessionV2;
 use aegis_common::sync::FileSyncTransport;
 use aegis_common::vault::{dispatch_with_sync, ActiveSession};
 use std::io::{self, Read, Write};
@@ -53,6 +51,7 @@ pub fn op_name(req: &VaultRequest) -> &'static str {
         VaultRequest::AckRemoteChange { .. } => "ack_remote_change",
         VaultRequest::ListRemovedRemote {} => "list_removed_remote",
         VaultRequest::AckRemovedRemote {} => "ack_removed_remote",
+        VaultRequest::TakeOverVault { .. } => "take_over_vault",
     }
 }
 
@@ -63,22 +62,6 @@ pub fn handle(
     req: VaultRequest,
 ) -> VaultResponse {
     tracing::info!(op = op_name(&req), "vault request");
-    if crate::paths::test_kdf() {
-        if let VaultRequest::CreateVault { passphrase, .. } = &req {
-            return match VaultSessionV2::create_with_params(
-                store,
-                passphrase,
-                Argon2ParamsV2::insecure_for_tests(),
-            ) {
-                Ok(s) => {
-                    let vault_id = s.doc.meta.vault_id.clone();
-                    *session = Some(ActiveSession::V2(s));
-                    VaultResponse::Unlocked { vault_id }
-                }
-                Err(e) => VaultResponse::err(e.code(), e.to_string()),
-            };
-        }
-    }
     dispatch_with_sync(store, session, req, Some(sync))
 }
 

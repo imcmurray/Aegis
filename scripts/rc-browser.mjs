@@ -95,6 +95,12 @@ async function waitVault(page) {
   await page.getByRole("button", { name: "New entry" }).waitFor({ timeout: TIMEOUT });
 }
 
+/** The entry list renders shortly after the vault opens. */
+async function hasEntry(page, name) {
+  const entry = page.locator(".entry-name", { hasText: name });
+  return entry.waitFor({ timeout: 20_000 }).then(() => true, () => false);
+}
+
 async function createVault(page, passphrase) {
   await page.getByRole("heading", { name: "Create vault" }).waitFor({ timeout: TIMEOUT });
   await page.locator("#pw").fill(passphrase);
@@ -318,7 +324,7 @@ async function run(browserType) {
     Boolean(restoredId) && restoredId !== liveId,
     `live=${liveId} restored=${restoredId}`,
   );
-  rec("backup-restore-has-mail", await page2.locator(".entry-name", { hasText: "Mail" }).isVisible());
+  rec("backup-restore-has-mail", await hasEntry(page2, "Mail"));
   await ctx2.close();
 
   // 10. Empty-install identity-preserving recovery
@@ -343,7 +349,7 @@ async function run(browserType) {
     recoveredId === liveId,
     `live=${liveId} recovered=${recoveredId}`,
   );
-  rec("kit-plus-backup-has-mail", await page3.locator(".entry-name", { hasText: "Mail" }).isVisible());
+  rec("kit-plus-backup-has-mail", await hasEntry(page3, "Mail"));
   await ctx3.close();
 
   // 11. Lost-passphrase recovery on original context
@@ -356,7 +362,7 @@ async function run(browserType) {
   await forgot.getByPlaceholder("New v2 vault passphrase (not the recovery secret)").fill(PW3);
   await forgot.getByRole("button", { name: "Set new passphrase with Recovery Kit" }).click();
   await waitVault(page);
-  rec("lost-passphrase-recovery", await page.locator(".entry-name", { hasText: "Mail" }).isVisible());
+  rec("lost-passphrase-recovery", await hasEntry(page, "Mail"));
   rec(
     "lost-passphrase-same-identity",
     (await page.locator("[data-vault-id]").first().getAttribute("data-vault-id")) === liveId,
@@ -431,7 +437,11 @@ async function run(browserType) {
   // Recovery handling on the original vault (which has a Recovery Kit).
   await openSettings(page, "Rotate cryptographic keys");
   await page.getByPlaceholder("Current master passphrase").fill(PW3);
-  await page.getByRole("button", { name: "Rotate keys" }).click();
+  // Rotation downloads a kit; wait for it so that a later step cannot pick it up.
+  await Promise.all([
+    page.waitForEvent("download"),
+    page.getByRole("button", { name: "Rotate keys" }).click(),
+  ]);
   const rotA = await waitSettingsNote(page, /Keys rotated \(epoch/);
   rec("rotate-original-epoch", /epoch \d+/.test(rotA), rotA);
   const minted = (await page.locator(".recovery-key-display").innerText()).trim();
@@ -439,6 +449,74 @@ async function run(browserType) {
     "rotate-mints-new-recovery-secret",
     minted.startsWith("AEGIS2-") && minted !== recSecret,
     minted.slice(0, 16) + "…",
+  );
+  await closeSettings(page);
+
+  // 14. Rotation offer after generate, and the kit downloaded after rotation.
+  const rotatePw = page.getByPlaceholder("Current master passphrase");
+  const rotateSecret = page.getByPlaceholder("Current recovery secret to preserve it; blank replaces it");
+  const offerButton = page.getByRole("button", { name: "Go to key rotation" });
+  const isFocused = (locator) => locator.evaluate((node) => node === document.activeElement);
+
+  await openSettings(page, "Recovery Kit");
+  const [preDl] = await Promise.all([
+    page.waitForEvent("download"),
+    page.getByRole("button", { name: "Generate Recovery Kit" }).click(),
+  ]);
+  const preKitPath = path.join(tmp, "vault-pre-rotation.aegis-recovery");
+  await preDl.saveAs(preKitPath);
+  const saved = (await page.locator(".settings-section.open .recovery-key-display").innerText()).trim();
+  await offerButton.click();
+  await rotatePw.waitFor();
+  rec("offer-shows-focused-passphrase", (await rotatePw.isVisible()) && (await isFocused(rotatePw)));
+  rec("offer-fills-new-secret", (await rotateSecret.inputValue()) === saved);
+
+  await rotatePw.fill(PW3);
+  const [postDl] = await Promise.all([
+    page.waitForEvent("download"),
+    page.getByRole("button", { name: "Rotate keys" }).click(),
+  ]);
+  const postKitPath = path.join(tmp, "vault-post-rotation.aegis-recovery");
+  await postDl.saveAs(postKitPath);
+  rec(
+    "rotation-downloads-kit",
+    postDl.suggestedFilename() === "vault.aegis-recovery" && fs.statSync(postKitPath).size > 32,
+    postDl.suggestedFilename(),
+  );
+  const afterRotation = page.getByText(
+    "Kit files from before the rotation are no longer accepted. Keep the newly downloaded one.",
+  );
+  await afterRotation.waitFor();
+  rec("rotation-says-earlier-kits-refused", await afterRotation.isVisible());
+  await closeSettings(page);
+
+  await page.getByRole("button", { name: "Lock" }).click();
+  await page.getByRole("heading", { name: "Unlock vault" }).waitFor({ timeout: TIMEOUT });
+  await page.getByText("Forgot passphrase (Recovery Kit)").click();
+  const importWithKit = async (file) => {
+    await forgot.locator('input[accept=".aegis-recovery,application/octet-stream"]').setInputFiles(file);
+    await forgot.getByPlaceholder("Recovery secret (AEGIS2-…)").fill(saved);
+    await forgot.getByPlaceholder("New v2 vault passphrase (not the recovery secret)").fill(PW2);
+    await forgot.getByRole("button", { name: "Set new passphrase with Recovery Kit" }).click();
+  };
+  await importWithKit(preKitPath);
+  const refusal = forgot.locator(".error", { hasText: "this kit is no longer valid for this vault" });
+  await refusal.waitFor({ timeout: TIMEOUT });
+  rec("pre-rotation-kit-refused", await refusal.isVisible());
+  await importWithKit(postKitPath);
+  await waitVault(page);
+  rec("post-rotation-kit-accepted", await hasEntry(page, "Mail"));
+
+  // 15. Rotation offer after revoke
+  await openSettings(page, "Recovery Kit");
+  await page.getByRole("button", { name: "Revoke Recovery Kit" }).click();
+  await offerButton.waitFor();
+  rec("revoke-offers-rotation", await offerButton.isVisible());
+  await offerButton.click();
+  await rotatePw.waitFor();
+  rec(
+    "offer-after-revoke-has-empty-secret",
+    (await rotateSecret.inputValue()) === "" && (await isFocused(rotatePw)),
   );
   await closeSettings(page);
 

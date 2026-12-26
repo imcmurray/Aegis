@@ -50,6 +50,11 @@ impl FileStore {
         Ok(store)
     }
 
+    /// Read one stored value without opening the store. No recovery, no writes.
+    pub fn peek(dir: impl AsRef<Path>, key: &[u8]) -> Option<Vec<u8>> {
+        fs::read(dir.as_ref().join(format!("{}.bin", hex::encode(key)))).ok()
+    }
+
     pub fn dir(&self) -> &Path {
         &self.dir
     }
@@ -288,6 +293,18 @@ mod tests {
         assert_eq!(store.get(SECRET_VAULT).unwrap(), b"new-vault");
         assert!(store.get(crate::vault::SECRET_RECOVERY).is_none());
         assert!(!store.marker_path().exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn peek_reads_one_value_and_creates_nothing() {
+        let dir = tmpdir();
+        write_bin(&dir, SECRET_ENVELOPE, b"env");
+        assert_eq!(FileStore::peek(&dir, SECRET_ENVELOPE).unwrap(), b"env");
+        assert!(FileStore::peek(&dir, SECRET_VAULT).is_none());
+        let missing = dir.join("missing");
+        assert!(FileStore::peek(&missing, SECRET_ENVELOPE).is_none());
+        assert!(!missing.exists());
         let _ = fs::remove_dir_all(&dir);
     }
 

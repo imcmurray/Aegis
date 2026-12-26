@@ -8,6 +8,7 @@ import type {
   DelegateRequestEnvelope,
   DelegateResponseEnvelope,
   LinkDropState,
+  OwnerProof,
   UpgradeSnapshotV1,
   VaultRequest,
   VaultResponse,
@@ -65,11 +66,38 @@ export function encodeEnvelopeRequest(
   req: VaultRequest,
   token: Uint8Array | null,
 ): Uint8Array {
+  const proof = req.op === "import_encrypted" ? req.owner_proof : undefined;
   return encodeEnvelope({
     v: DELEGATE_IPC_VERSION,
     token: token ? new Uint8Array(token) : null,
     req: requestToPlain(req),
+    ...(proof ? { proof: proofToPlain(proof) } : {}),
   });
+}
+
+function proofToPlain(proof: OwnerProof): Record<string, unknown> {
+  return proof.kind === "passphrase"
+    ? { kind: "passphrase", passphrase: proof.passphrase }
+    : {
+        kind: "recovery_kit",
+        kit: toU8(proof.kit),
+        recovery_secret: proof.recovery_secret,
+      };
+}
+
+function plainToProof(obj: Record<string, unknown>): OwnerProof {
+  switch (obj.kind) {
+    case "passphrase":
+      return { kind: "passphrase", passphrase: String(obj.passphrase ?? "") };
+    case "recovery_kit":
+      return {
+        kind: "recovery_kit",
+        kit: new Uint8Array(bytesField(obj.kit)),
+        recovery_secret: String(obj.recovery_secret ?? ""),
+      };
+    default:
+      throw new Error("unknown owner proof");
+  }
 }
 
 export function decodeEnvelopeRequest(bytes: Uint8Array): DelegateRequestEnvelope {
@@ -84,6 +112,7 @@ export function decodeEnvelopeRequest(bytes: Uint8Array): DelegateRequestEnvelop
     v: 1,
     token: plainToken(obj.token),
     req: plainToRequest(obj.req as Record<string, unknown>),
+    ...(obj.proof ? { proof: plainToProof(obj.proof as Record<string, unknown>) } : {}),
   };
 }
 
@@ -130,6 +159,8 @@ function requestToPlain(req: VaultRequest): Record<string, unknown> {
       };
     case "unlock":
       return { op: "unlock", passphrase: req.passphrase };
+    case "take_over_vault":
+      return { op: "take_over_vault", passphrase: req.passphrase };
     case "lock":
       return { op: "lock" };
     case "status":
@@ -321,6 +352,8 @@ function plainToRequest(obj: Record<string, unknown>): VaultRequest {
       return { op: "lock" };
     case "unlock":
       return { op: "unlock", passphrase: String(obj.passphrase ?? "") };
+    case "take_over_vault":
+      return { op: "take_over_vault", passphrase: String(obj.passphrase ?? "") };
     case "create_vault":
       return {
         op: "create_vault",

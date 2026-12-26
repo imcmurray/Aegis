@@ -22,6 +22,7 @@ Master passphrase → WrapKek → RootSecret (memory-only)
 - Params (CBOR): v2 `{ ed25519_verifying_key, ml_dsa_verifying_key, app: "AEGIS_VAULT_SYNC_V2" }`
 - Instance id: `blake3(code_hash ‖ params_cbor)` (Freenet standard)
 - State: signed encrypted revisions (MVR); contract never sees plaintext passwords
+- Note for the next contract version: cap the state size and reject trailing bytes.
 
 ## Sync flow (UI + peer)
 
@@ -30,6 +31,8 @@ Master passphrase → WrapKek → RootSecret (memory-only)
 3. `Get` contract for that instance id (miss = first device).
 4. `SyncWithRemote` again with remote bytes if any → merge.
 5. `Put` (first) or `Update(State)` (later) with new `contract_state`.
+
+A reader decodes only the leading CBOR item of the remote state. The item may be at most 16 MiB, and bytes after it are ignored. Step 5 publishes the re-encoded state, also when nothing else changed.
 
 A sync always merges the two vaults: entries and folders added on either device are kept, the newer edit of each wins, and a deletion of an entry or folder on either device wins. Only revisions that verify for this vault are stored. Refused revisions show in the result: the detail gives the count, and the action is `refused` when nothing was applied or published.
 
@@ -55,6 +58,8 @@ If device A is gone, or you cannot create a link code, use a Recovery Kit plus a
 3. Device A: edit → **Sync**. Device B: unlock → **Sync** → pull/merge. Both use the same sync contract.
 
 Kit + secret = control of the vault identity. Move them out of band and store them apart.
+
+An existing vault accepts only its current kit, compared with the stored record, and none after a revoke. An empty install has no stored record, so it cannot tell whether a kit has been replaced. The stored kit record is local to each device: revoking or regenerating on one device does not change the record on a linked device. Neither action changes the vault keys; a separate copy of the vault files with an old kit and its secret still holds the same keys until they are rotated, and rotation does not alter copies made earlier.
 
 A plain `.aegis` Export/Import moves the entries but mints a **new** identity, so the two copies would not sync with each other.
 

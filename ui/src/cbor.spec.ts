@@ -618,6 +618,73 @@ function toBytes(x: Uint8Array | number[]): Uint8Array {
   );
 }
 
+// D23: takeover op, origin_refused and owner proofs.
+{
+  const take = decodeRequest(encodeRequest({ op: "take_over_vault", passphrase: "pw" }));
+  assert(take.op === "take_over_vault" && take.passphrase === "pw", "take_over_vault round trip");
+  // Rust ciborium encoding of the same request.
+  const golden = decodeRequest(
+    hexToBytes("a2626f706f74616b655f6f7665725f7661756c746a70617373706872617365627077"),
+  );
+  assert(golden.op === "take_over_vault" && golden.passphrase === "pw", "take_over_vault golden");
+
+  const refused = decodeEnvelopeResponse(
+    encodeEnvelopeResponse({ type: "error", code: "origin_refused", message: "other app" }, null),
+  );
+  assert(
+    refused.resp.type === "error" && refused.resp.code === "origin_refused",
+    "origin_refused round trip",
+  );
+
+  const base = {
+    op: "import_encrypted" as const,
+    blob: new Uint8Array([1, 2, 3]),
+    passphrase: "export",
+    new_passphrase: "new",
+    replace: true,
+  };
+  const without = encodeEnvelopeRequest(base, null);
+  assert(!("proof" in decodeEnvelopeRequest(without)), "no proof key when absent");
+  assert(!bytesToHex(without).includes("6570726f6f66"), "no \"proof\" bytes when absent");
+  assert(
+    bytesToHex(encodeEnvelopeRequest({ ...base, owner_proof: undefined }, null)) ===
+      bytesToHex(without),
+    "undefined proof encodes like none",
+  );
+
+  const kit = new Uint8Array([9, 8, 7, 6]);
+  const proofs = [
+    { kind: "passphrase" as const, passphrase: "current" },
+    { kind: "recovery_kit" as const, kit, recovery_secret: "AEGIS2-X" },
+  ];
+  for (const owner_proof of proofs) {
+    const req: VaultRequest = { ...base, owner_proof };
+    // Bare, browser and dev encodings never carry the proof.
+    assert(
+      bytesToHex(encodeRequest(req)) === bytesToHex(encodeRequest(base)),
+      `bare encoding unchanged (${owner_proof.kind})`,
+    );
+    const bytes = encodeEnvelopeRequest(req, null);
+    const env = decodeEnvelopeRequest(bytes);
+    assert(!("owner_proof" in env.req) || env.req.owner_proof === undefined, "not inside req");
+    assert(!bytesToHex(bytes).includes(bytesToHex(new TextEncoder().encode("owner_proof"))), "name");
+    const got = env.proof;
+    assert(got?.kind === owner_proof.kind, `proof kind ${owner_proof.kind}`);
+    if (got.kind === "passphrase") {
+      assert(got.passphrase === "current", "proof passphrase");
+    } else {
+      assert(got.recovery_secret === "AEGIS2-X", "proof secret");
+      assert(bytesToHex(got.kit) === bytesToHex(kit), "proof kit bytes");
+      // A CBOR byte string (major type 2, length 4), not an array; cbor-x may
+      // prefix the uint8 typed-array tag (d840), which serde_bytes ignores.
+      assert(
+        new RegExp(`636b6974(d840)?44${bytesToHex(kit)}`).test(bytesToHex(bytes)),
+        "kit is a byte string",
+      );
+    }
+  }
+}
+
 async function committedFiles(): Promise<void> {
   const spec: string = "node:fs";
   const fs = (await import(/* @vite-ignore */ spec)) as {

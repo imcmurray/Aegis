@@ -48,24 +48,38 @@ delegate. If the peer does not answer within 6 s (it has never seen this
 delegate build: a new node, or a new release), Aegis registers the staged WASM
 itself, reconnects, and probes again (up to 30 s while the node compiles it).
 The first visit on a new node takes about 20 s longer; later visits skip this.
-Re-registering the same code does not touch an existing vault. The staged
-`aegis_vault_delegate.hash.json` takes priority over keys cached in
-`localStorage`, because every web container on a node shares one origin.
+Re-registering the same code does not touch an existing vault. Production builds
+use only the delegate named in the `aegis_vault_delegate.hash.json` they ship;
+URL and `localStorage` key overrides work in dev builds only.
+
+The delegate serves a vault only to a Freenet web app (see "Which web app owns a
+vault" below). A page outside a Freenet web container, such as Vite with
+`?mode=freenet`, has no web-app identity, so the delegate answers only `Status`
+there. To test the delegate locally, publish the web container to your local
+node. Use `?mode=dev` for UI work.
+
+`freenet local` does not show delegate prompts (seen with 1.0.0), so moving a
+vault to another web app can only be tested on a node in network mode.
+
+```bash
+./scripts/package-release.sh
+freenet local   # other terminal
+./scripts/publish-freenet.sh
+# open the printed http://127.0.0.1:7509/v1/contract/web/<CONTRACT_KEY>/
+```
 
 The manual options below remain for debugging.
 
 ### Option A — from the UI (forces a register)
 
-```bash
-cd ui && npm run dev
+```
+http://127.0.0.1:7509/v1/contract/web/<CONTRACT_KEY>/?register=1
 # IMPORTANT: only add register=1 once; large WASM can drop the WebSocket (code 1006)
-# open http://localhost:5173/?mode=freenet&register=1
-# then reload WITHOUT register=1:
-# open http://localhost:5173/?mode=freenet
+# then reload WITHOUT register=1
 ```
 
-The client sends `RegisterDelegate` using the staged WASM + hash file, stores
-instance key + code hash in `localStorage`, and reconnects.
+The client sends `RegisterDelegate` using the staged WASM + hash file and
+reconnects.
 
 **Note:** freenet-stdlib requires `cipher` (32 bytes) + `nonce` (24 bytes) on
 register; empty arrays crash the peer (`TryFromSliceError`). Aegis sends zeros
@@ -85,13 +99,15 @@ fdev -p 7509 publish \
   delegate
 ```
 
-Copy the printed **delegate key** / **code hash** into the UI:
+In a **dev build** only, you can point the UI at the printed **delegate key** /
+**code hash** (the delegate still answers only `Status` outside a web
+container):
 
 ```
 http://localhost:5173/?mode=freenet&delegateKey=BASE58&codeHash=BASE58
 ```
 
-Or once in the browser console:
+Or once in the browser console (dev build):
 
 ```js
 localStorage.setItem("aegis.delegateKey", "<base58>");
@@ -103,10 +119,10 @@ location.href = "/?mode=freenet";
 
 | URL | Meaning |
 |-----|---------|
-| `/?mode=dev` | Local HTTP vault (recommended day-to-day) |
-| `/?mode=freenet` | Freenet peer + delegate |
-| `/?mode=freenet&ws=127.0.0.1:7509` | Explicit peer host |
-| `/?mode=freenet&register=1` | Try auto-register WASM |
+| `/?mode=dev` | Local HTTP vault (recommended day-to-day); open the URL the server prints |
+| `/v1/contract/web/<CONTRACT_KEY>/` | Freenet peer + delegate (web container) |
+| `/v1/contract/web/<CONTRACT_KEY>/?register=1` | Force-register the shipped WASM |
+| `/?mode=freenet&ws=127.0.0.1:7509` | Explicit peer host, loopback only (dev build; `Status` only) |
 
 Badge should read **`freenet delegate`** when keys work and the peer answers.
 
@@ -114,8 +130,15 @@ Badge should read **`freenet delegate`** when keys work and the peer answers.
 
 - UI → Freenet Core → **vault-delegate** (`ApplicationMessage` payload = CBOR envelope `{v: 1, token, req}`, where `req` is a `VaultRequest` and `token` is a byte string or null)
 - Response: CBOR envelope `{v: 1, token, resp}`, where `resp` is a `VaultResponse`
-- The envelope is local-only (UI ↔ delegate). It is not a persisted or network format. A bare `VaultRequest` / `VaultResponse` (no `v`) is still accepted and answered statelessly with no token.
+- The envelope is local-only (UI ↔ delegate). It is not a persisted or network format. A bare `VaultRequest` (no `v`) is served only for `status`, with a bare `VaultResponse`; any other bare request is refused.
+- For a replace without a session, the envelope also carries `proof` (current passphrase, or Recovery Kit and secret).
 - Secrets stay in the delegate secret store (same as dev server FileStore, but Freenet-managed)
+
+### Which web app owns a vault
+
+The delegate records the web app (contract instance id) that a vault belongs to, when that app creates, unlocks, imports, migrates or links it. From then on every request except `status` is served only to that app; others get `origin_refused`. A vault moved from 2.0.2 has no record and is adopted at its next successful unlock.
+
+If Aegis is published under a new web-container id, unlocking there offers to move the vault. Enter your current passphrase, then answer the prompt the Freenet shell shows (**Allow** or **Cancel**). Freenet 1.0.0 closes the prompt after 60 seconds and treats that as **Cancel**; you can start again. Afterwards the old address can no longer open the vault. If you lost the passphrase, reset it with your Recovery Kit from the old address first. Design: `docs/CRYPTO-V2-DECISIONS.md` D23.
 
 ### How a Freenet session stays unlocked
 
@@ -184,8 +207,9 @@ node rejects anything else, so wasm-bindgen / js-sys must never reach them
 | Symptom | Check |
 |---------|--------|
 | Badge stays mock / freenet fails | Is `freenet local` running? Console for WebSocket errors |
-| “delegate keys missing” | `build-wasm.sh`, register, set localStorage keys |
+| “delegate keys missing” | Run `build-wasm.sh` and rebuild, then register |
 | Status probe timeout | Delegate not registered or wrong key |
+| “open Aegis from its Freenet address” | Use the web container URL, not Vite or a static host |
 | CORS / WS from Vite | Client targets `127.0.0.1:7509` automatically on port 5173 |
 
 ## Dev vs Freenet

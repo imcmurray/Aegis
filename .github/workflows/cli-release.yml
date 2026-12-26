@@ -9,11 +9,11 @@ on:
       ref:
         description: Git ref to build
         required: true
-        default: v2.0.2
+        default: v2.1.0
       release_tag:
         description: Release tag to attach assets to (empty skips upload)
         required: false
-        default: v2.0.2
+        default: v2.1.0
   release:
     types: [published]
 
@@ -47,9 +47,7 @@ jobs:
         with:
           toolchain: "1.98.1"
 
-      - name: Cache cargo
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-
+      # Built from a clean target directory; no cache is restored.
       - name: Build locked release CLI
         run: |
           set -euo pipefail
@@ -79,12 +77,15 @@ jobs:
         if: ${{ github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '') }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+          RELEASE_EVENT_TAG: ${{ github.event.release.tag_name }}
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
           set -euo pipefail
-          if [ "${{ github.event_name }}" = "release" ]; then
-            tag="${{ github.event.release.tag_name }}"
+          if [ "$EVENT_NAME" = "release" ]; then
+            tag="$RELEASE_EVENT_TAG"
           else
-            tag="${{ inputs.release_tag }}"
+            tag="$INPUT_RELEASE_TAG"
           fi
           gh release upload "$tag" \
             dist/aegis-x86_64-unknown-linux-gnu \

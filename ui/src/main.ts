@@ -1,5 +1,6 @@
 import qrcode from "qrcode-generator";
 import { decodeLinkDropState } from "./cbor";
+import { CLIPBOARD_PENDING_NOTICE, createClipboardWiper } from "./clipboardWipe";
 import { freenetShellDownload, inFreenetWebContainer } from "./freenetBridge";
 import { createVaultClient, type UpgradeSource, type VaultClient } from "./client";
 import { getLinkDropState, publishLinkDropState } from "./linkDrop";
@@ -29,6 +30,16 @@ import {
   syncChangedSuffix,
 } from "./remoteChanges";
 import {
+  CONFIRM_GENERATE,
+  CONFIRM_REVOKE,
+  KIT_AFTER_ROTATION,
+  KIT_AFTER_ROTATION_FAILED,
+  KIT_IMPORT_EXISTING_HINT,
+  KIT_SECTION_HINT,
+  ROTATE_OFFER,
+  ROTATE_OFFER_BUTTON,
+} from "./recoveryCopy";
+import {
   meshCapabilities,
   probeFreenetPeer,
   type PeerProbe,
@@ -45,9 +56,6 @@ let modeLabel = "…";
 let peerProbe: PeerProbe | null = null;
 let idleTimer: ReturnType<typeof setTimeout> | null = null;
 let lastActivity = Date.now();
-let clipboardClearTimer: ReturnType<typeof setTimeout> | null = null;
-/** Last value we wrote to the clipboard (only clear if still matches). */
-let lastCopiedSecret: string | null = null;
 /** Set when vault was unlocked via recovery key — nudge user to set a new passphrase. */
 let unlockedViaRecovery = false;
 let vaultFormat: string | null = null;
@@ -146,6 +154,7 @@ function setError(container: HTMLElement, msg: string | null) {
 
 /** Legacy copy path when Clipboard API is unavailable or blocked. */
 function copyViaTextarea(value: string): boolean {
+  const previous = document.activeElement as HTMLElement | null;
   const ta = document.createElement("textarea");
   ta.value = value;
   ta.setAttribute("readonly", "");
@@ -163,12 +172,33 @@ function copyViaTextarea(value: string): boolean {
     ok = false;
   }
   document.body.removeChild(ta);
+  if (previous?.isConnected) previous.focus?.({ preventScroll: true });
   return ok;
 }
 
+/** Show or remove the notice for a clipboard clear that is still waiting. */
+function showClipboardNotice(pending: boolean): void {
+  document.querySelector(".clipboard-notice")?.remove();
+  if (!pending) return;
+  // On <body>, so that render() emptying #app leaves it in place.
+  document.body.append(
+    el("div", { class: "clipboard-notice", role: "status", text: CLIPBOARD_PENDING_NOTICE }),
+  );
+}
+
+const clipboardWiper = createClipboardWiper({
+  clipboard: () => navigator.clipboard,
+  legacyCopy: copyViaTextarea,
+  events: window,
+  onPending: showClipboardNotice,
+  delayMs: CLIPBOARD_CLEAR_SECONDS * 1000,
+});
+
 /**
  * Copy a secret. Feedback is shown on `feedbackEl` (near the Copy control).
- * Clipboard is cleared silently after CLIPBOARD_CLEAR_SECONDS when possible.
+ * After CLIPBOARD_CLEAR_SECONDS the clipboard is cleared if it still holds the
+ * value, or without comparing if it cannot be read. If it cannot be written
+ * either, a notice is shown until a click or key press clears it.
  */
 async function copySecret(
   value: string,
@@ -194,43 +224,11 @@ async function copySecret(
     return;
   }
 
-  let ok = false;
-  try {
-    if (navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(value);
-      ok = true;
-    }
-  } catch {
-    ok = false;
-  }
-  if (!ok) {
-    ok = copyViaTextarea(value);
-  }
-  if (!ok) {
+  if (!(await clipboardWiper.copy(value))) {
     flash("Copy failed", false);
     return;
   }
-
-  lastCopiedSecret = value;
   flash("Copied");
-
-  if (clipboardClearTimer) clearTimeout(clipboardClearTimer);
-  clipboardClearTimer = setTimeout(() => {
-    void (async () => {
-      try {
-        if (navigator.clipboard?.readText && navigator.clipboard?.writeText) {
-          const current = await navigator.clipboard.readText();
-          if (lastCopiedSecret != null && current === lastCopiedSecret) {
-            await navigator.clipboard.writeText("");
-          }
-        }
-      } catch {
-        // ignore
-      }
-      lastCopiedSecret = null;
-      clipboardClearTimer = null;
-    })();
-  }, CLIPBOARD_CLEAR_SECONDS * 1000);
 }
 
 function showGeneratorPopover(
@@ -625,6 +623,10 @@ function renderUpgrade(source: UpgradeSource) {
     el("p", {
       class: "hint",
       text: "Your vault was found under the previous Aegis version. Enter your passphrase to move it to this version.",
+    }),
+    el("p", {
+      class: "hint",
+      text: "A Freenet prompt may appear during the move. Confirm it to continue.",
     }),
   );
   if (!source.identityPreserving) {
@@ -1485,11 +1487,20 @@ function mountReplaceImportForm(container: HTMLElement) {
     placeholder: "New v2 vault passphrase",
     autocomplete: "new-password",
   }) as HTMLInputElement;
+  // On Freenet the delegate asks for the current passphrase before a replace.
+  const needsCurrent = isFreenetMode();
   const localPw = el("input", {
     type: "password",
-    placeholder: "Only if different from export passphrase",
+    placeholder: needsCurrent
+      ? "Current master passphrase"
+      : "Only if different from export passphrase",
     autocomplete: "off",
   }) as HTMLInputElement;
+  const currentMissing = (): boolean => {
+    if (!needsCurrent || localPw.value) return false;
+    setError(container, "Enter this vault’s current passphrase.");
+    return true;
+  };
 
   let lastPreview:
     | Extract<VaultResponse, { type: "import_preview" }>
@@ -1538,17 +1549,22 @@ function mountReplaceImportForm(container: HTMLElement) {
       );
       return;
     }
+    if (currentMissing()) return;
     importBtn.disabled = true;
     previewBtn.disabled = true;
     const buf = new Uint8Array(await file.arrayBuffer());
     const passphrase = takePassword(importPw);
     const new_passphrase = takePassword(newVaultPw);
+    const owner_proof = needsCurrent
+      ? { kind: "passphrase" as const, passphrase: takePassword(localPw) }
+      : undefined;
     const resp = await client.request({
       op: "import_encrypted",
       blob: buf,
       passphrase,
       new_passphrase,
       replace: true,
+      owner_proof,
     });
     importBtn.disabled = false;
     previewBtn.disabled = false;
@@ -1590,6 +1606,7 @@ function mountReplaceImportForm(container: HTMLElement) {
   importBtn.addEventListener("click", async () => {
     const buf = await readBlob();
     if (!buf) return;
+    if (currentMissing()) return;
 
     if (
       !confirm(
@@ -1607,7 +1624,11 @@ function mountReplaceImportForm(container: HTMLElement) {
   container.append(el("label", { text: "Export passphrase" }), importPw);
   container.append(el("label", { text: "New vault passphrase" }), newVaultPw);
   container.append(
-    el("label", { text: "Local master passphrase (optional)" }),
+    el("label", {
+      text: needsCurrent
+        ? "This vault’s current passphrase"
+        : "Local master passphrase (optional)",
+    }),
     localPw,
   );
   container.append(row);
@@ -1644,7 +1665,7 @@ function mountRecoveryKitImportForm(
       class: "hint",
       text:
         opts.mode === "existing"
-          ? "Forgot the master passphrase? The Recovery Kit plus its secret re-wraps this vault under a new passphrase. The old passphrase is not required. The recovery secret is not the new passphrase. A kit from another vault or an old key epoch is rejected."
+          ? KIT_IMPORT_EXISTING_HINT
           : "The Recovery Kit does not contain your entries. Choose the kit, its recovery secret, a normal .aegis backup of this same vault, and a new live-vault passphrase.",
     }),
   );
@@ -1878,6 +1899,88 @@ function renderMigrationRecoveryBanner(): HTMLElement {
   return banner;
 }
 
+/** D23: the vault was last used from another web app; offer to move it here. */
+function buildTakeoverCard(): HTMLElement {
+  const card = el("div", { class: "card takeover-card" });
+  card.append(el("h2", { text: "Use your vault from this address?" }));
+  card.append(
+    el("p", {
+      class: "hint",
+      text: "This vault was last used from another Aegis address. Enter your master passphrase to move it here, then confirm in the Freenet prompt. The other address will no longer be able to open it.",
+    }),
+  );
+  const pw = el("input", {
+    type: "password",
+    id: "takeover-pw",
+    autocomplete: "current-password",
+    placeholder: "Master passphrase",
+  }) as HTMLInputElement;
+  const btn = el("button", { class: "primary", text: "Use it here" }) as HTMLButtonElement;
+  const cancel = el("button", { text: "Cancel" }) as HTMLButtonElement;
+  const busy = el("div", { class: "busy-row hidden", role: "status", "aria-live": "polite" });
+  const busyText = el("span", {});
+  busy.append(el("span", { class: "spinner", "aria-hidden": "true" }), busyText);
+
+  let running = false;
+  // Set once the delegate has moved the vault, so a retry only unlocks.
+  let takenOver = false;
+  const setRunning = (on: boolean) => {
+    running = on;
+    pw.disabled = on;
+    btn.disabled = on;
+    cancel.disabled = on;
+    busy.classList.toggle("hidden", !on);
+  };
+  const fail = (message: string) => {
+    setRunning(false);
+    setError(card, message);
+    pw.focus();
+  };
+
+  const submit = async () => {
+    if (running) return;
+    setError(card, null);
+    const passphrase = takePassword(pw);
+    if (!passphrase) {
+      setError(card, "Enter your master passphrase.");
+      return;
+    }
+    setRunning(true);
+    try {
+      if (!takenOver) {
+        busyText.textContent =
+          "Waiting for confirmation. Look for the Freenet prompt and confirm there.";
+        const resp = await client.request({ op: "take_over_vault", passphrase });
+        if (resp.type !== "ok") {
+          return fail(resp.type === "error" ? resp.message : "Takeover failed.");
+        }
+        takenOver = true;
+      }
+      busyText.textContent = "Unlocking…";
+      const un = await client.request({ op: "unlock", passphrase });
+      if (un.type !== "unlocked") {
+        return fail(un.type === "error" ? un.message : "Unlock failed.");
+      }
+      unlockedViaRecovery = false;
+      await render();
+    } catch (e) {
+      fail(e instanceof Error ? e.message : String(e));
+    }
+  };
+  btn.addEventListener("click", () => void submit());
+  pw.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter") {
+      ev.preventDefault();
+      void submit();
+    }
+  });
+  cancel.addEventListener("click", () => void render());
+
+  card.append(el("label", { text: "Master passphrase", for: "takeover-pw" }), pw);
+  card.append(el("div", { class: "row" }, [btn, cancel]), busy);
+  return card;
+}
+
 function renderUnlock() {
   const card = el("div", { class: "card unlock-card" });
   card.append(el("h2", { text: "Unlock vault" }));
@@ -1927,6 +2030,11 @@ function renderUnlock() {
     };
     try {
       const resp = await client.request({ op: "unlock", passphrase });
+      if (resp.type === "error" && resp.code === "origin_refused") {
+        reset();
+        card.replaceWith(buildTakeoverCard());
+        return;
+      }
       if (resp.type === "error") {
         reset();
         setError(card, resp.message);
@@ -3458,6 +3566,10 @@ function showSettingsModal(
 ) {
   /** Run when Settings closes by any route (the overlay leaves the document). */
   const closeHooks: (() => void)[] = [];
+  // Links between the rotate and Recovery Kit sections, set as each is built.
+  let goToRotation: (recoverySecret: string) => void = () => {};
+  let onKitChanged: () => void = () => {};
+  let onKeysRotated: (mintedSecret: boolean) => void = () => {};
   const overlay = el("div", { class: "modal-overlay" });
   const modal = el("div", { class: "modal card" });
   modal.append(el("h2", { text: "Settings" }));
@@ -3804,6 +3916,40 @@ function showSettingsModal(
         text: "Rotate keys",
       }) as HTMLButtonElement;
       const out = el("div", { class: "recovery-out hidden" });
+      const kitNote = el("p", { class: "hint hidden" });
+      goToRotation = (recoverySecret) => {
+        const panel = panels.find((p) => p.id === "rotate");
+        if (!panel) return;
+        collapseAll(panel.root);
+        rec.value = recoverySecret;
+        panel.root.scrollIntoView({ block: "start" });
+        pw.scrollIntoView({ block: "nearest" });
+        pw.focus({ preventScroll: true });
+      };
+      onKitChanged = () => {
+        rec.value = "";
+        kitNote.classList.add("hidden");
+        out.classList.add("hidden");
+        out.replaceChildren();
+      };
+      const downloadRotatedKit = async () => {
+        let downloaded = false;
+        try {
+          const kit = await client.request({ op: "export_recovery_kit" });
+          if (kit.type === "recovery_key") {
+            const bytes = asKitBytes(kit.kit);
+            if (bytes.length > 0) {
+              downloadBytes(bytes, "vault.aegis-recovery");
+              downloaded = true;
+            }
+          }
+        } catch {
+          // Reported below; the rotation itself has succeeded.
+        }
+        kitNote.textContent = downloaded ? KIT_AFTER_ROTATION : KIT_AFTER_ROTATION_FAILED;
+        kitNote.classList.remove("hidden");
+        kitNote.scrollIntoView({ block: "nearest" });
+      };
       btn.addEventListener("click", async () => {
         if (
           !confirm(
@@ -3830,6 +3976,8 @@ function showSettingsModal(
           return;
         }
         statusNote(modal, `Keys rotated (epoch ${r.key_epoch})`);
+        kitNote.classList.add("hidden");
+        onKeysRotated(Boolean(r.recovery_secret));
         if (r.recovery_secret) {
           out.classList.remove("hidden");
           out.replaceChildren();
@@ -3843,8 +3991,13 @@ function showSettingsModal(
           box.textContent = r.recovery_secret;
           out.append(box);
         }
+        if (r.recovery_secret || recovery_key) {
+          btn.disabled = true;
+          await downloadRotatedKit();
+          btn.disabled = false;
+        }
       });
-      body.append(pw, rec, btn, out);
+      body.append(pw, rec, btn, out, kitNote);
     },
   );
 
@@ -3947,7 +4100,7 @@ function showSettingsModal(
     body.append(
       el("p", {
         class: "hint",
-        text: "Aegis generates a 256-bit recovery secret — you do not choose it. Download the Recovery Kit file and store the secret somewhere else. Generating a new kit retires the previous recovery credential. This is not a .aegis backup.",
+        text: KIT_SECTION_HINT,
       }),
     );
     const genRec = el("button", {
@@ -3967,6 +4120,32 @@ function showSettingsModal(
       el("span", { class: "spinner spinner-lg", "aria-hidden": "true" }),
       el("span", { text: "Generating Recovery Kit…" }),
     );
+
+    // Offered after generate or revoke; only the latest action's secret is kept.
+    let offerSecret = "";
+    const offer = el("div", { class: "recovery-out rotate-offer hidden" });
+    const offerBtn = el("button", {
+      type: "button",
+      text: ROTATE_OFFER_BUTTON,
+    }) as HTMLButtonElement;
+    offerBtn.addEventListener("click", () => goToRotation(offerSecret));
+    offer.append(el("p", { class: "hint", text: ROTATE_OFFER }), offerBtn);
+    const hideOffer = () => {
+      offerSecret = "";
+      offer.classList.add("hidden");
+    };
+    const showOffer = (secret: string) => {
+      onKitChanged();
+      offerSecret = secret;
+      offer.classList.remove("hidden");
+    };
+    onKeysRotated = (mintedSecret) => {
+      hideOffer();
+      if (mintedSecret) {
+        recOut.classList.add("hidden");
+        recOut.innerHTML = "";
+      }
+    };
 
     const showSecretOnce = (secret: string, kit: Uint8Array | number[]) => {
       recOut.classList.remove("hidden");
@@ -4002,13 +4181,10 @@ function showSettingsModal(
     };
 
     genRec.addEventListener("click", async () => {
-      if (
-        !confirm(
-          "Generate a new Recovery Kit and recovery secret? Any previous Recovery Kit and secret will stop working. You will only see the new secret once. Store the kit file and the secret separately.",
-        )
-      ) {
+      if (!confirm(CONFIRM_GENERATE)) {
         return;
       }
+      hideOffer();
       genRec.disabled = true;
       exportRec.disabled = true;
       revRec.disabled = true;
@@ -4025,6 +4201,7 @@ function showSettingsModal(
         }
         if (r.type !== "recovery_key") return;
         showSecretOnce(r.recovery_key, r.kit ?? []);
+        showOffer(r.recovery_key);
         statusNote(modal, "Previous recovery credential retired. Save the new secret separately from the kit file.");
       } finally {
         busyRow.classList.add("hidden");
@@ -4049,11 +4226,7 @@ function showSettingsModal(
       statusNote(modal, "Recovery Kit downloaded. The recovery secret is not in this file.");
     });
     revRec.addEventListener("click", async () => {
-      if (
-        !confirm(
-          "Revoke the Recovery Kit? Existing kit files and the recovery secret will no longer restore this vault identity. You will only be able to unlock with the master passphrase until you generate a new kit.",
-        )
-      ) {
+      if (!confirm(CONFIRM_REVOKE)) {
         return;
       }
       const r = await client.request({ op: "revoke_recovery_key" });
@@ -4064,8 +4237,10 @@ function showSettingsModal(
       recOut.classList.add("hidden");
       recOut.innerHTML = "";
       statusNote(modal, "Recovery Kit revoked");
+      showOffer("");
+      offer.scrollIntoView({ block: "nearest" });
     });
-    body.append(genRec, exportRec, revRec, busyRow, recOut);
+    body.append(genRec, exportRec, revRec, busyRow, recOut, offer);
   });
 
   modal.append(accordion);

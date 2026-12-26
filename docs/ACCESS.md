@@ -51,8 +51,8 @@ Details: [CLI.md](./CLI.md)
 For Freenet-native hosting and (later) multi-device mesh sync:
 
 1. Install Freenet and run `freenet local`
-2. Open the app with `?mode=freenet&register=1` once
-3. Reload without `register=1`
+2. Open Aegis's Freenet web container on your node (the delegate is registered on the first visit)
+3. A vault belongs to that web container; `?mode=freenet` on another page cannot open it
 
 Details: [FREENET.md](./FREENET.md) · [PUBLISH.md](./PUBLISH.md)
 
@@ -60,7 +60,7 @@ Details: [FREENET.md](./FREENET.md) · [PUBLISH.md](./PUBLISH.md)
 
 ```bash
 cargo run -p aegis-dev-vault-server
-# UI: ?mode=dev
+# UI: open the URL the server prints
 ```
 
 ## Modes cheat sheet
@@ -69,8 +69,8 @@ cargo run -p aegis-dev-vault-server
 |------|--------|--------|
 | Browser (default) | _(none)_ or `?mode=browser` | Browser only |
 | Native CLI | `aegis` | `~/.local/share/aegis/` |
-| Freenet | `?mode=freenet` | Local Freenet peer |
-| Dev | `?mode=dev` | Rust vault server on :8787 |
+| Freenet | Freenet web container URL | Local Freenet peer |
+| Dev | URL printed by the server (`?mode=dev`) | Rust vault server on :8787 |
 | Mock | `?mode=mock` | Demo only — not for real secrets |
 
 Full matrix: [MODES.md](./MODES.md)

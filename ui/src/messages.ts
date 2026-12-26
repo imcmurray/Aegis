@@ -93,6 +93,11 @@ export interface EntrySummary {
   remote_change?: RemoteChangeSummary;
 }
 
+/** Evidence that the caller may replace the current vault (D23). */
+export type OwnerProof =
+  | { kind: "passphrase"; passphrase: string }
+  | { kind: "recovery_kit"; kit: Uint8Array; recovery_secret: string };
+
 export type VaultRequest =
   | { op: "create_vault"; passphrase: string; kdf_profile?: KdfProfile }
   | { op: "unlock"; passphrase: string }
@@ -116,7 +121,11 @@ export type VaultRequest =
       new_passphrase?: string | null;
       /** Wipe existing vault and replace (re-sync another browser). */
       replace?: boolean;
+      /** Delegate only, for replace: sent as the envelope's `proof`. */
+      owner_proof?: OwnerProof;
     }
+  /** Freenet only (D23): move the vault to this web app, after a Freenet prompt. */
+  | { op: "take_over_vault"; passphrase: string }
   | {
       op: "preview_import";
       blob: number[] | Uint8Array;
@@ -334,6 +343,7 @@ export interface DelegateRequestEnvelope {
   v: 1;
   token: Uint8Array | null;
   req: VaultRequest;
+  proof?: OwnerProof;
 }
 
 export interface DelegateResponseEnvelope {

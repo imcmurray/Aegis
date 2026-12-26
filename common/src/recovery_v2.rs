@@ -13,11 +13,15 @@ use crate::crypto::CryptoError;
 use crate::vault::VaultError;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use subtle::ConstantTimeEq;
 
 pub const SECRET_RECOVERY_V2: &[u8] = b"aegis/v2/recovery";
 
 /// Recovery Kit files are tiny (wrapped 32-byte RootSecret). Fail closed above this.
 pub const MAX_RECOVERY_KIT_FILE: usize = 64 * 1024;
+
+/// Returned when a kit is not the one the existing vault currently stores.
+pub const ERR_KIT_NOT_CURRENT: &str = "this kit is no longer valid for this vault";
 
 const CROCKFORD: &[u8] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 const DISPLAY_PREFIX: &str = "AEGIS2-";
@@ -50,6 +54,11 @@ impl RecoveryWrapV2 {
             ciborium::from_reader(bytes).map_err(|e| CryptoError::Serde(e.to_string()))?;
         w.validate_header()?;
         Ok(w)
+    }
+
+    /// Constant-time comparison of the full canonical CBOR encodings.
+    pub fn ct_matches(&self, other: &RecoveryWrapV2) -> Result<bool, CryptoError> {
+        Ok(self.to_cbor()?.ct_eq(&other.to_cbor()?).into())
     }
 
     fn validate_header(&self) -> Result<(), CryptoError> {

@@ -135,6 +135,10 @@ Simulate genuinely forgetting the password.
 - [ ] Generate/use current Recovery Kit
 - [ ] Confirm current Kit works
 - [ ] Wrong-vault Recovery Kit is rejected
+- [ ] Revoke the Recovery Kit → the revoked Kit + secret is refused ("this kit is no longer valid for this vault"); the passphrase still unlocks
+- [ ] Generate Kit A, then Kit B → A is refused, B works
+- [ ] After generate and after revoke, the rotation offer appears; "Go to key rotation" opens the rotate section with the passphrase field focused (recovery secret filled after generate, empty after revoke)
+- [ ] Rotate with a recovery secret or a stored Kit → a new Kit file downloads and works with the saved secret; the earlier Kit file is refused
 
 ## 10. Full disaster recovery
 
@@ -232,6 +236,29 @@ Not part of automated RC validation (no peer). High-value if two Freenet-enabled
 - [ ] Rotate one side and verify identity transition
 - [ ] Old sync identity cannot continue authorizing current revisions
 - [ ] Network loss during sync does not corrupt local vault
+
+## Real Freenet node
+
+Run before release. Automated browser tests do not cover this part. Use nodes in network mode: `freenet local` does not show delegate prompts.
+
+Checked for 2.1.0 with Freenet 1.0.0 on a private two-node network (one gateway, one peer, test vaults, Chromium):
+
+- [x] Create a vault from the web container, lock, and unlock it
+- [x] Upgrade a 2.0.2 vault; it unlocks with the same entries, and Sync works
+- [x] A second web container (another contract id) is refused
+- [x] Takeover from the second container shows the prompt in the Freenet shell, naming both app ids
+- [x] **Allow**: the second container unlocks with the same entries and the first is refused
+- [x] **Cancel**: nothing changes and the first container still works
+- [x] No answer: the node closes the prompt after 60 seconds, the page says the takeover was not confirmed, and nothing changes
+- [x] The final reply to the takeover reaches the page
+- [x] The page never sees the prompt's `request_id`
+- [x] The page can't answer the prompt itself
+
+For a person, on the public network:
+
+- [ ] After publishing, open the web container on an everyday node and unlock or upgrade a test vault
+- [ ] Repeat on a second computer and Sync between the two (section 15)
+- [ ] Repeat once in Firefox
 
 ## 16. v1 compatibility / migration
 

@@ -15,8 +15,8 @@
 ```bash
 cargo run -p aegis-cli -- --help
 cargo run -p aegis-cli -- status
-# tests / smoke (tiny Argon2 — not production)
-AEGIS_KDF=test cargo run -p aegis-cli -- --data-dir /tmp/aegis-smoke create
+# smoke (throwaway data dir)
+cargo run -p aegis-cli -- --data-dir /tmp/aegis-smoke create
 ```
 
 Data: `$AEGIS_DATA` or `~/.local/share/aegis/` (not `aegis-dev`). Agent socket: `$XDG_RUNTIME_DIR/aegis/agent.sock`. See [CLI.md](./CLI.md).
@@ -43,6 +43,7 @@ Terminal 1:
 ```bash
 cargo run -p aegis-dev-vault-server
 # listens on http://127.0.0.1:8787
+# prints: UI: http://localhost:5173/?mode=dev#devToken=<token>
 ```
 
 If you see **Address already in use**, a prior instance is still running:
@@ -52,7 +53,7 @@ ss -ltnp | grep 8787
 kill <pid>
 # or use another port:
 AEGIS_DEV_PORT=8788 cargo run -p aegis-dev-vault-server
-# then open: http://localhost:5173/?mode=dev&devUrl=http://127.0.0.1:8788
+# then open the printed URL; it already contains devUrl
 # (production CSP allows only :8787; custom ports are a local-dev concern)
 ```
 
@@ -60,11 +61,27 @@ Terminal 2:
 
 ```bash
 cd ui && npm run dev
-# open http://localhost:5173/?mode=dev
+# open the URL printed by the server in terminal 1
 ```
+
+The printed URL carries the token for this run. After a server restart, open the
+newly printed URL.
 
 Badge should read **`dev vault (rust)`**.  
 Check: create vault → add entry → lock → unlock again.
+
+The server accepts the UI from ports 5173 (`npm run dev`) and 4173
+(`npm run preview`) on `localhost` and `127.0.0.1` only. If Vite picks another
+port because 5173 is busy, free 5173.
+
+The server listens on loopback. Another address in `AEGIS_DEV_ADDR` needs
+`cargo run -p aegis-dev-vault-server -- --allow-non-loopback`; the flag does not
+widen the accepted UI origins. The web UI connects to loopback addresses only
+(`localhost`, `127.0.0.0/8`, `[::1]`), so it does not connect to a UI URL whose
+`devUrl` is another address.
+
+A new data directory is created with mode 0700. An existing one keeps its mode,
+and the server warns if group or others have access (`chmod 700 <dir>`).
 
 ### Persistence & multi-device sync (dev)
 
@@ -95,7 +112,7 @@ Restart the dev server — your vault should still unlock (session key is not pe
 - **Auto-lock** — configurable idle timeout (Settings; default 5 min; stored in `localStorage`).
 - **Health** — toolbar button; local analysis for empty / short / weak charset / reused / common passwords. Click an issue to open that entry.
 - **Settings** — change master passphrase (re-wraps MasterSecret only; entries stay encrypted under the same DEK).
-- **Recovery key** — Settings → Generate recovery key (shown once). Unlock screen can use recovery key if passphrase is lost. Revoke anytime. Recovery wraps the same MasterSecret under a separate high-entropy key (`AEGIS-XXXX-…`).
+- **Recovery key** — Settings → Generate recovery key (shown once). Unlock screen can use recovery key if passphrase is lost. Revoke anytime: the vault then accepts no Recovery Kit until a new one is generated. Regenerating replaces the previous one. Neither changes the vault keys; a separate copy of the vault files with an old kit and its secret holds the same keys until they are rotated, and rotation does not alter copies made earlier. An existing vault accepts only its current kit, compared with the stored record; an empty install has no record, so it cannot tell whether a kit has been replaced. The record is local to each device and is not changed on linked devices. Recovery wraps the same MasterSecret under a separate high-entropy key (`AEGIS-XXXX-…`).
 
 ### Reset local dev vault
 
@@ -141,18 +158,22 @@ fdev -p 7509 publish \
   delegate
 ```
 
-Then open the UI through the peer (or Vite with `/v1` proxy) with:
+The delegate serves a vault only to a Freenet web app. A page outside a web
+container (Vite `?mode=freenet`) has no web-app identity, so the delegate
+answers only `Status` there. To test the delegate locally, publish the web
+container to your local node:
 
-```
-?mode=freenet&delegateKey=<base58>&codeHash=<base58>
+```bash
+./scripts/package-release.sh
+./scripts/publish-freenet.sh   # with `freenet local` running
 ```
 
-Or set once:
+Use `?mode=dev` for UI work.
 
-```js
-localStorage.setItem("aegis.delegateKey", "...");
-localStorage.setItem("aegis.codeHash", "...");
-```
+The `?delegateKey=&codeHash=`, `?ws=` and `localStorage`
+(`aegis.delegateKey` / `aegis.codeHash`) overrides work in dev builds only.
+`?ws=` takes a loopback host only.
+Production builds use only the delegate named in the hash file they ship.
 
 Delegate messages use **CBOR** `VaultRequest` / `VaultResponse` (same as the dev server).
 

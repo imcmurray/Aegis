@@ -18,7 +18,8 @@ use crate::health::analyze_entries;
 use crate::messages::{VaultRequest, VaultResponse};
 use crate::recovery_v2::{
     decode_recovery_secret, encode_recovery_secret, unwrap_recovery, validate_candidate_recovery,
-    wrap_recovery, wrap_recovery_with_secret, RecoveryWrapV2, SECRET_RECOVERY_V2,
+    wrap_recovery, wrap_recovery_with_secret, RecoveryWrapV2, ERR_KIT_NOT_CURRENT,
+    SECRET_RECOVERY_V2,
 };
 use crate::types::{
     new_id, unix_now, AuditEvent, AuditKind, EntrySummary, Folder, Tombstone, VaultDocument,
@@ -730,10 +731,11 @@ impl VaultSessionV2 {
     /// Identity-preserving recovery. Authenticates the kit fully before any
     /// store write. Never mints a new RootSecret (unlike backup restore).
     ///
-    /// Existing v2 vault: lost-passphrase re-wrap. Requires exact
-    /// `vault_id` and `key_epoch` match; recovered RootSecret must open the
-    /// current vault and audit. Empty store: kit is identity only — a v2
-    /// backup is required for data.
+    /// Existing v2 vault: lost-passphrase re-wrap. Accepts only the kit the
+    /// vault currently stores (none after a revoke), matching its `vault_id`
+    /// and `key_epoch`; recovered RootSecret must open the current vault and
+    /// audit. Empty store: there is no stored kit to compare with; kit is
+    /// identity only — a v2 backup is required for data.
     pub fn import_recovery_kit(
         store: &mut dyn SecretStore,
         kit: &[u8],
@@ -1264,20 +1266,14 @@ fn recover_existing_v2(
     vault_id: [u8; 16],
     vault_passphrase: &str,
 ) -> Result<VaultSessionV2, VaultError> {
+    require_current_kit(store, &wrap)?;
+
     let env_bytes = store
         .get(SECRET_ENVELOPE_V2)
         .ok_or_else(|| VaultError::Msg("vault not found".into()))?;
     let local = MasterEnvelopeV2::from_bytes(&env_bytes)?;
-    let local_vid = local.vault_id_bytes()?;
-    if local_vid != vault_id {
-        return Err(VaultError::Msg(
-            "recovery kit vault_id does not match this vault".into(),
-        ));
-    }
-    if local.key_epoch != wrap.key_epoch {
-        return Err(VaultError::Msg(
-            "recovery kit key_epoch does not match this vault".into(),
-        ));
+    if local.vault_id_bytes()? != vault_id || local.key_epoch != wrap.key_epoch {
+        return Err(VaultError::Msg(ERR_KIT_NOT_CURRENT.into()));
     }
 
     let vault_bytes = store
@@ -1289,15 +1285,8 @@ fn recover_existing_v2(
         .as_slice()
         .try_into()
         .map_err(|_| VaultError::Msg("invalid vault blob".into()))?;
-    if blob_vid != vault_id {
-        return Err(VaultError::Msg(
-            "recovery kit vault_id does not match this vault".into(),
-        ));
-    }
-    if vault_blob.key_epoch != wrap.key_epoch {
-        return Err(VaultError::Msg(
-            "recovery kit key_epoch does not match this vault".into(),
-        ));
+    if blob_vid != vault_id || vault_blob.key_epoch != wrap.key_epoch {
+        return Err(VaultError::Msg(ERR_KIT_NOT_CURRENT.into()));
     }
     let keys = derive_operational_keys(&root, &vault_id)?;
     let pt = open_vault_v2(&keys.vault_dek, &vault_blob).map_err(|_| {
@@ -1445,6 +1434,33 @@ fn envelope_vault_id_from_wrap(wrap: &RecoveryWrapV2) -> Result<[u8; 16], VaultE
         .map_err(|_| VaultError::Msg("invalid recovery wrap".into()))
 }
 
+/// The kit must be the one `store` currently holds. An absent or unreadable
+/// record accepts no kit.
+fn require_current_kit(store: &dyn SecretStore, wrap: &RecoveryWrapV2) -> Result<(), VaultError> {
+    let current = store
+        .get(SECRET_RECOVERY_V2)
+        .and_then(|bytes| RecoveryWrapV2::from_cbor(&bytes).ok());
+    match current {
+        Some(current) if current.ct_matches(wrap)? => Ok(()),
+        _ => Err(VaultError::Msg(ERR_KIT_NOT_CURRENT.into())),
+    }
+}
+
+/// Read-only: Ok only if the kit is the vault's current one and kit + secret
+/// open the vault currently in `store`.
+pub fn verify_recovery_kit(
+    store: &dyn SecretStore,
+    kit: &[u8],
+    recovery_display: &str,
+) -> Result<(), VaultError> {
+    let wrap = RecoveryWrapV2::from_kit_bytes(kit)?;
+    let recovery = decode_recovery_secret(recovery_display)?;
+    let root = unwrap_recovery(&wrap, &recovery)?;
+    let vault_id = envelope_vault_id_from_wrap(&wrap)?;
+    require_current_kit(store, &wrap)?;
+    VaultSessionV2::resume_from_root(store, root, vault_id, wrap.key_epoch).map(|_| ())
+}
+
 pub fn install_new_v2_from_document(
     store: &mut dyn SecretStore,
     mut doc: VaultDocument,
@@ -1589,10 +1605,10 @@ fn unwrap_root_for_session(
     passphrase: &str,
     envelope: &MasterEnvelopeV2,
 ) -> Result<RootSecret, VaultError> {
-    #[cfg(any(test, feature = "insecure-kdf"))]
+    #[cfg(any(test, feature = "legacy-kdf-open"))]
     {
         if envelope.kdf.memory_kib < crate::crypto::V2_MIN_MEMORY_KIB {
-            return crate::crypto::envelope_v2::unwrap_root_v2_unit_test(passphrase, envelope)
+            return crate::crypto::envelope_v2::unwrap_root_v2_below_floor(passphrase, envelope)
                 .map_err(Into::into);
         }
     }
@@ -1604,7 +1620,7 @@ fn wrap_root_v2_with_checked(
     vault_id: [u8; 16],
     kdf: Argon2ParamsV2,
 ) -> Result<(MasterEnvelopeV2, RootSecret), VaultError> {
-    #[cfg(any(test, feature = "insecure-kdf"))]
+    #[cfg(test)]
     {
         if kdf.memory_kib < crate::crypto::V2_MIN_MEMORY_KIB {
             let root = RootSecret::random();

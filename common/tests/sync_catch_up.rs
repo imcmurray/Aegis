@@ -2,14 +2,20 @@
 //!
 //! B is a clone of A's store, unlocked with a different `device_id`.
 
+use crate::crdt::VersionVector;
 use crate::crypto::hybrid_sign::{HybridSyncIdentityV2, HybridSyncSigner};
 use crate::crypto::kdf::Argon2ParamsV2;
 use crate::crypto::secret::{OperationalKeys, RootSecret};
+use crate::crypto::CryptoError;
 use crate::messages::{VaultRequest, VaultResponse};
 use crate::session_v2::{VaultSessionV2, SECRET_VAULT_V2};
-use crate::sync::{merge_docs, SyncAction, SyncReport};
+use crate::sync::{merge_docs, StoreSyncBuffer, SyncAction, SyncReport};
+use crate::sync_types::{
+    encode_cbor as v1_encode, EncryptedRevision, VaultSyncState, MAX_SYNC_STATE,
+};
 use crate::sync_v2::{
-    check_monotonic, decode_cbor, decode_state_v2, encode_cbor, open_doc_from_sync_v2,
+    check_monotonic, decode_cbor, decode_state_v2, encode_cbor, encode_state_v2_file,
+    open_doc_from_sync_v2,
     seal_doc_for_sync_v2, sign_revision_v2, sync_vault_v2, verify_revision_against_params,
     verify_transition_v2, EncryptedRevisionV2, StoreSyncBufferV2, SyncAcceptedTableV2,
     VaultSyncParamsV2, VaultSyncStateV2, SECRET_SYNC_ACCEPTED_V2, SECRET_SYNC_COUNTER_V2,
@@ -1166,6 +1172,273 @@ fn counter_and_parent_follow_own_stored_and_accepted_revisions() {
     a.add("e4");
     let s = a.sync_with(&state_of(vec![bad]));
     assert_eq!(rev_of(&decode(&s.state), &a.device_id(), E1).counter, 13);
+}
+
+// ---------------------------------------------------------------- leading item
+
+/// `item` followed by junk that takes the total past the size limit.
+fn with_long_tail(item: &[u8]) -> Vec<u8> {
+    let mut v = item.to_vec();
+    v.resize(MAX_SYNC_STATE + 1 + item.len(), 0xff);
+    v
+}
+
+fn with_tail(item: &[u8], tail: &[u8]) -> Vec<u8> {
+    [item, tail].concat()
+}
+
+/// A structurally valid state whose encoding is exactly `len` bytes long.
+/// Signatures are not valid; only the decoder reads it.
+fn state_of_len(len: usize) -> Vec<u8> {
+    // One template for both calls: the encoded length of its keys and
+    // signatures differs from vault to vault.
+    let template = template_revision();
+    let make = |n: usize| {
+        state_of(vec![EncryptedRevisionV2 {
+            ciphertext: vec![0; n],
+            ..template.clone()
+        }])
+    };
+    let probe = 1_000_000;
+    let out = make(probe + len - make(probe).len());
+    assert_eq!(out.len(), len);
+    out
+}
+
+fn template_revision() -> EncryptedRevisionV2 {
+    let a = Dev::new();
+    a.forge("d", 1, [0; 32], a.doc())
+}
+
+fn assert_clean(bytes: &[u8]) {
+    assert!(bytes.len() <= MAX_SYNC_STATE);
+    let state: VaultSyncStateV2 = decode_cbor(bytes).expect("decode");
+    assert_eq!(encode_cbor(&state).unwrap(), bytes, "extra bytes");
+}
+
+/// A published state and its framed file form.
+fn bare_and_framed() -> (Vec<u8>, Vec<u8>) {
+    let mut a = Dev::new();
+    a.add("e1");
+    let bare = a.sync().state;
+    let framed = encode_state_v2_file(&decode(&bare)).unwrap();
+    (bare, framed)
+}
+
+#[test]
+fn state_decodes_to_the_leading_item_whatever_follows() {
+    assert_eq!(MAX_SYNC_STATE, 16 * 1024 * 1024);
+    let (bare, framed) = bare_and_framed();
+    let expected = decode(&bare);
+    let second = state_of(Vec::new());
+    for input in [&bare, &framed] {
+        assert_eq!(decode_state_v2(input), Ok(expected.clone()));
+        for tail in [&[0u8][..], &[0xff, 0x1c, 0x9f], &second] {
+            assert_eq!(
+                decode_state_v2(&with_tail(input, tail)),
+                Ok(expected.clone())
+            );
+        }
+        assert_eq!(decode_state_v2(&with_long_tail(input)), Ok(expected.clone()));
+    }
+}
+
+#[test]
+fn state_item_may_be_exactly_the_size_limit_and_no_larger() {
+    let fits = state_of_len(MAX_SYNC_STATE);
+    assert!(decode_state_v2(&fits).is_ok());
+    assert!(decode_state_v2(&with_tail(&fits, &[1, 2, 3])).is_ok());
+    // The limit is on the CBOR item, not on the file frame around it.
+    let framed = crate::crypto::encode_sync_v2(&fits);
+    assert!(decode_state_v2(&framed).is_ok());
+
+    let over = state_of_len(MAX_SYNC_STATE + 1);
+    for input in [
+        over.clone(),
+        with_tail(&over, &[1, 2, 3]),
+        crate::crypto::encode_sync_v2(&over),
+    ] {
+        assert_eq!(decode_state_v2(&input), Err(CryptoError::ResourceLimit));
+    }
+}
+
+#[test]
+fn declared_length_past_the_limit_is_a_resource_limit() {
+    // {"revisions": [{"device_id": <text of 32 MiB>
+    let mut v = b"\xa1\x69revisions\x81\xa1\x69device_id\x7a".to_vec();
+    v.extend_from_slice(&(32 * 1024 * 1024u32).to_be_bytes());
+    v.resize(MAX_SYNC_STATE + 1, b'a');
+    assert_eq!(decode_state_v2(&v), Err(CryptoError::ResourceLimit));
+}
+
+#[test]
+fn truncated_state_below_the_limit_is_a_serde_error() {
+    let (bare, framed) = bare_and_framed();
+    let large = state_of_len(MAX_SYNC_STATE + 1);
+    for input in [
+        &bare[..bare.len() - 1],
+        &framed[..framed.len() - 1],
+        &bare[..1],
+        &large[..MAX_SYNC_STATE],
+        &[][..],
+    ] {
+        let r = decode_state_v2(input);
+        assert!(
+            matches!(r, Err(CryptoError::Serde(_))),
+            "len {}: {:?}",
+            input.len(),
+            r.err()
+        );
+    }
+}
+
+#[test]
+fn malformed_item_in_a_large_input_is_a_serde_error() {
+    let r = decode_state_v2(&with_long_tail(&[0x1c]));
+    assert!(matches!(r, Err(CryptoError::Serde(_))), "{:?}", r.err());
+}
+
+#[test]
+fn file_magic_is_checked_before_the_item() {
+    let other = crate::crypto::encode_vault_v2(&state_of(Vec::new()));
+    let mut version = crate::crypto::encode_sync_v2(&state_of(Vec::new()));
+    version[crate::crypto::MAGIC_SYNC_V2.len()] = 3;
+    for input in [other.clone(), with_long_tail(&other)] {
+        assert_eq!(decode_state_v2(&input), Err(CryptoError::InvalidMagic));
+    }
+    for input in [version.clone(), with_long_tail(&version)] {
+        assert_eq!(
+            decode_state_v2(&input),
+            Err(CryptoError::UnsupportedVersion(3))
+        );
+    }
+}
+
+#[test]
+fn sync_reads_the_leading_item_and_publishes_clean_state() {
+    let (mut a, mut b) = pair();
+    a.add("e2");
+    let sa = a.sync();
+
+    let s = b.sync_with(&with_long_tail(&sa.state));
+    assert!(b.doc().entries.contains_key("e2"), "{}", s.detail);
+    assert!(!s.detail.contains("refused"), "{}", s.detail);
+    assert_ne!(s.action, "refused");
+    assert_clean(&s.state);
+    assert_contract_accepts(&s.state, &b.identity());
+
+    let again = b.sync_with(&with_long_tail(&s.state));
+    assert_eq!(again.action, "up_to_date", "{}", again.detail);
+    assert_clean(&again.state);
+    assert_contract_accepts(&again.state, &b.identity());
+}
+
+#[test]
+fn trailing_bytes_do_not_change_the_sync_result() {
+    let (mut a, b) = pair();
+    a.add("e2");
+    let remote = a.sync().state;
+    // Two identical copies of B.
+    let mut clean = b.spawn("device-b");
+    let mut tailed = b.spawn("device-b");
+    for d in [&mut clean, &mut tailed] {
+        d.add("local");
+    }
+    let x = clean.sync_with(&remote);
+    let y = tailed.sync_with(&with_tail(&remote, &[0xff, 0x00, 0x1c]));
+    assert_eq!(
+        (&x.action, &x.detail, x.revisions, x.remote_changed),
+        (&y.action, &y.detail, y.revisions, y.remote_changed)
+    );
+    assert_eq!(clean.ids(), tailed.ids());
+    assert_clean(&y.state);
+}
+
+#[test]
+fn stored_state_is_read_up_to_the_end_of_its_item() {
+    let (mut a, mut b) = pair();
+    a.add("e2");
+    a.sync();
+    let stored = a.store.get(SECRET_SYNC_STATE_V2).unwrap();
+    b.store
+        .set(SECRET_SYNC_STATE_V2, &with_long_tail(&stored));
+    let s = b.sync();
+    assert!(b.doc().entries.contains_key("e2"), "{}", s.detail);
+    assert_clean(&s.state);
+    assert_clean(&b.store.get(SECRET_SYNC_STATE_V2).unwrap());
+}
+
+#[test]
+fn over_limit_remote_item_fails_the_sync_and_changes_nothing() {
+    let (_, mut b) = pair();
+    b.add("local");
+    let doc = b.doc().clone();
+    let records = b.sync_records();
+    let r = b.req(VaultRequest::SyncWithRemote {
+        remote_state: state_of_len(MAX_SYNC_STATE + 1),
+    });
+    assert!(matches!(r, VaultResponse::Error { .. }), "expected an error");
+    assert_eq!(b.doc(), &doc);
+    assert_eq!(b.sync_records(), records);
+}
+
+// ---------------------------------------------------------------- v1 buffer
+
+fn v1_revision(ciphertext_len: usize) -> VaultSyncState {
+    VaultSyncState {
+        revisions: vec![EncryptedRevision {
+            version_vector: VersionVector::new(),
+            device_id: "device-a".into(),
+            signature: vec![0; 64],
+            ciphertext: vec![5; ciphertext_len],
+            content_hash: [7; 32],
+        }],
+    }
+}
+
+fn v1_merged(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    let mut buf = StoreSyncBuffer::load(&MemoryStore::default()).unwrap();
+    buf.merge_remote_cbor(bytes)?;
+    buf.encode_cbor()
+}
+
+#[test]
+fn v1_merge_reads_only_the_leading_item() {
+    let state = v1_encode(&v1_revision(3)).unwrap();
+    let expected = v1_merged(&state).unwrap();
+    assert_eq!(expected, state);
+    for input in [
+        with_tail(&state, &[0xff, 0x1c, 0x9f]),
+        with_tail(&state, &state),
+        with_long_tail(&state),
+    ] {
+        assert_eq!(v1_merged(&input).unwrap(), expected);
+    }
+
+    let empty = v1_merged(&[]).unwrap();
+    assert_eq!(empty, v1_encode(&VaultSyncState::default()).unwrap());
+}
+
+#[test]
+fn v1_merge_limits_the_item_size() {
+    let probe = 1_000_000;
+    let base = v1_encode(&v1_revision(probe)).unwrap().len();
+    let at = |len: usize| v1_encode(&v1_revision(probe + len - base)).unwrap();
+
+    let fits = at(MAX_SYNC_STATE);
+    assert_eq!(fits.len(), MAX_SYNC_STATE);
+    assert!(v1_merged(&fits).is_ok());
+
+    let over = at(MAX_SYNC_STATE + 1);
+    assert_eq!(over.len(), MAX_SYNC_STATE + 1);
+    assert_eq!(v1_merged(&over), Err(CryptoError::ResourceLimit.to_string()));
+    assert!(v1_merged(&state_of_truncated()).is_err());
+}
+
+fn state_of_truncated() -> Vec<u8> {
+    let mut v = v1_encode(&v1_revision(3)).unwrap();
+    v.pop();
+    v
 }
 
 #[test]

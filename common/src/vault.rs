@@ -74,6 +74,7 @@ impl VaultError {
                     || m.contains("recovery kit")
                     || m.contains("not a Recovery Kit")
                     || m.contains("does not match")
+                    || m == crate::recovery_v2::ERR_KIT_NOT_CURRENT
                     || m.contains("identity only")
                     || m.contains("cannot open current")
                     || m.contains("backup passphrase is required") =>
@@ -775,7 +776,8 @@ impl VaultSession {
             | VaultRequest::CreateLinkOffer {}
             | VaultRequest::SignLinkState { .. }
             | VaultRequest::LinkLocate { .. }
-            | VaultRequest::AcceptLink { .. } => Err(VaultError::Msg(
+            | VaultRequest::AcceptLink { .. }
+            | VaultRequest::TakeOverVault { .. } => Err(VaultError::Msg(
                 "request must be handled by dispatcher".into(),
             )),
             VaultRequest::RotateKeys { .. }
@@ -1736,6 +1738,10 @@ pub fn dispatch_with_sync(
             ErrorCode::InvalidRequest,
             crate::link::ERR_LINK_NOT_PERMITTED,
         ),
+        // D23: takeover exists only in the delegate path.
+        VaultRequest::TakeOverVault { .. } => {
+            VaultResponse::err(ErrorCode::InvalidRequest, "takeover not permitted")
+        }
         other => {
             let Some(s) = session.as_mut() else {
                 return VaultResponse::err(ErrorCode::Locked, "vault is locked");

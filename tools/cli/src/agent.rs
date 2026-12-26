@@ -11,13 +11,17 @@ use std::io;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
+
+/// Read and write timeout for each client connection.
+const IO_TIMEOUT: Duration = Duration::from_secs(120);
 
 pub struct AppState {
     pub store: FileStore,
     pub session: Option<ActiveSession>,
     pub sync: FileSyncTransport,
+    /// End of the last request other than `Status`.
     pub last_activity: Instant,
     pub lock_after: Duration,
 }
@@ -70,12 +74,18 @@ pub fn run_foreground(paths: &AegisPaths, lock_after_secs: u64) -> io::Result<()
     );
 
     listener.set_nonblocking(true)?;
-    while !stop.load(Ordering::SeqCst) {
+    while !stop.load(Ordering::SeqCst) && !state.is_poisoned() {
         maybe_autolock(&state);
         match listener.accept() {
             Ok((stream, _)) => {
-                if let Err(e) = serve_one(&state, stream) {
-                    tracing::warn!(error = %e, "agent connection");
+                let state = state.clone();
+                let spawned = std::thread::Builder::new().spawn(move || {
+                    if let Err(e) = serve_one(&state, stream) {
+                        tracing::warn!(error = %e, "agent connection");
+                    }
+                });
+                if let Err(e) = spawned {
+                    tracing::warn!(error = %e, "agent connection thread");
                 }
             }
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
@@ -88,8 +98,13 @@ pub fn run_foreground(paths: &AegisPaths, lock_after_secs: u64) -> io::Result<()
         }
     }
 
+    // Held until return: a request in progress finishes and no later one starts.
+    let _guard = state.lock().unwrap_or_else(PoisonError::into_inner);
     let _ = fs::remove_file(&sock);
     let _ = fs::remove_file(&pid);
+    if state.is_poisoned() {
+        return Err(io::Error::other("agent mutex poisoned"));
+    }
     Ok(())
 }
 
@@ -104,7 +119,8 @@ fn maybe_autolock(state: &Mutex<AppState>) {
 }
 
 fn serve_one(state: &Mutex<AppState>, mut stream: UnixStream) -> io::Result<()> {
-    stream.set_read_timeout(Some(Duration::from_secs(120)))?;
+    stream.set_read_timeout(Some(IO_TIMEOUT))?;
+    stream.set_write_timeout(Some(IO_TIMEOUT))?;
     let bytes = read_frame(&mut stream)?;
     let req = VaultRequest::from_cbor(&bytes)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
@@ -115,8 +131,11 @@ fn serve_one(state: &Mutex<AppState>, mut stream: UnixStream) -> io::Result<()> 
         if g.session.is_some() && g.last_activity.elapsed() >= g.lock_after {
             let _ = crate::rpc::handle_state(&mut g, VaultRequest::Lock);
         }
+        let is_activity = !matches!(req, VaultRequest::Status);
         let resp = crate::rpc::handle_state(&mut g, req);
-        g.last_activity = Instant::now();
+        if is_activity {
+            g.last_activity = Instant::now();
+        }
         resp
     };
     let out = resp
@@ -200,9 +219,6 @@ pub fn spawn_detached(paths: &AegisPaths, lock_after: u64) -> io::Result<()> {
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
-    if crate::paths::test_kdf() {
-        cmd.env("AEGIS_KDF", "test");
-    }
     cmd.spawn()?;
     for _ in 0..100 {
         if running_pid(paths).is_some() {

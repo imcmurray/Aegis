@@ -333,7 +333,7 @@ Implemented in PR C2:
 - **`frame-ancestors` is not in the meta policy.** CSP Level 3 ignores `frame-ancestors` on a `<meta>` element. GitHub Pages cannot set CSP HTTP headers, so clickjacking protection is **not** an active control on that host. If a reverse proxy/CDN later serves Aegis, add `Content-Security-Policy: …; frame-ancestors 'none'` as a response header.
 - `connect-src` is `'self'` plus exact optional-mode origins: `http://127.0.0.1:8787` (dev vault) and `ws://127.0.0.1:7509` (Freenet). Default browser-vault mode does not need those.
 - Runtime JS is the Vite bundle from `node_modules` (self-hosted). CI fails if the production HTML has `http(s):` script src.
-- `npm ci` only (no `npm install` fallback). `cargo test --workspace --locked` in `.github/workflows/ci.yml` and before Pages deploy.
+- `npm ci` only (no `npm install` fallback). `cargo test --workspace --locked` in `.github/workflows/ci.yml`. Pages deploy waits for the whole CI workflow (tests and audits) to pass on the same commit.
 - `wasm-bindgen-cli` **0.2.126 --locked** with no unpinned fallback, matching `tools/browser-wasm`.
 
 Not in 1c: fuzzing, `cargo deny` full advisory policy, claiming XSS-proof. Those stay Phase 10.
@@ -479,6 +479,36 @@ Unlock of an existing envelope does not re-apply this policy.
 
 **Not changed.** Crypto suites, persisted record formats, the session token format, `IPC_VERSION`, `contracts/**` and the CLI protocol. The delegate WASM hash changes.
 
+### D23 — The delegate vault belongs to one web app
+
+**Rule.** The vault delegate records which Aegis web app (`ContractInstanceId` of the web container) a vault belongs to, under `aegis.v2.web_origin` (`0x01 || id`). The record is outside `GenerationStore` prefixes, survives every commit, key rotation and replace, and never appears in an upgrade snapshot, link offer or backup.
+
+**Request gate.**
+
+- `Status` is served to every caller. For a bare payload, a non-web-app origin or another web app it writes nothing, reports `unlocked: false` and carries no token.
+- Every other request needs the IPC envelope (`InvalidRequest` / "this request needs the Aegis session envelope") and a web-app origin (`InvalidRequest` / "open Aegis from its Freenet address to use this vault"). This includes `LinkLocate` and creating a vault on an empty store.
+- On a vault with a recorded app, every other request from a different app is `OriginRefused`, except `TakeOverVault`. A record that cannot be read matches no app.
+- A refused request makes no store write and carries no token, so the owner's session is unaffected.
+
+**Recording and adoption.** A successful create, unlock, recovery unlock, import, migrate or accept-link that leaves a session records the calling app. A failed unlock records nothing. `ImportUpgradeSnapshot` records nothing, since it does not prove knowledge of the passphrase; the unlock that follows does. A vault without a record (moved from 2.0.2) is adopted: the first web app to unlock it with the right passphrase becomes its app.
+
+**Replacing a vault.** `ImportEncrypted { replace: true }` over an existing vault needs a session resumed from the token in the request, or an envelope `proof`: the current passphrase, or the vault's current Recovery Kit and its secret. The check runs before the backup is opened. This rule is in the delegate only; the browser vault, dev server and CLI have a single caller and are unchanged.
+
+**Takeover.** `TakeOverVault { passphrase }` from another app checks the passphrase, stores a pending record (random `request_id`, the requesting app, 5-minute expiry) and asks the user through the Freenet shell's own prompt. The prompt names both apps and contains no text from the requesting page. `Allow` records the new app and rotates K_s, ending the previous app's session. Any other answer, a wrong id, an expired prompt or a missing clock changes nothing. A pending prompt takes one answer. The `request_id` is never sent to a web app.
+
+**Why takeover, beside D20.** A new web-container id can ship with the same delegate. The new delegate store is then not empty, and D20 finds nothing to move.
+
+**Consequences.**
+
+- Takeover needs the current passphrase. A user who lost it resets it with the Recovery Kit from the old address first.
+- Another web app can test passphrases through takeover. Guessing is limited only by the Argon2 cost.
+- A vault too damaged to open cannot be replaced through the delegate.
+- A page outside a Freenet web container (for example Vite with `?mode=freenet`) has no web-app identity and gets `Status` only.
+
+**Supersedes.** In D19: that bare `VaultRequest` payloads keep the stateless behaviour, and that other origins can hold a session bound to a fixed `0x00` (the token AAD encoding itself is unchanged). In D20: that the refusals for bare payloads and non-`WebApp` origins are those of the export and import ops; the gate now answers first. In D21: that `LinkLocate` is allowed everywhere, and the refusals listed there for non-`WebApp` origins. In D21 "Not changed": `IpcRequest` gains `proof` and `ErrorCode` gains `OriginRefused`.
+
+**Not changed.** Crypto suites, persisted vault formats, the session token format, `IPC_VERSION`, `contracts/**` and the CLI protocol. The delegate WASM hash changes.
+
 ### Phase 2 / PR D (2026-09-06) — Core suite + envelopes
 
 Landed in `common/src/crypto/`. **Not** wired into `VaultSession::create` or import (Phase 5).
@@ -532,9 +562,9 @@ Landed. Identity-preserving disaster recovery is a separate artifact from normal
 - External file: `"AEGIS_RECOVERY_V2" \|\| 0x02 \|\| CBOR(RecoveryWrapV2)`. Body is Core suite `0x0002` only: `format_version`, `crypto_suite`, `object_kind` `0x000C`, `vault_id`, `key_epoch`, 24-byte nonce, wrapped RootSecret. No vault document, no RecoverySecret.
 - D1 AAD: `build_recovery_wrap_transcript` — version, Core suite, kind RecoveryWrap, vault_id, key_epoch. Tampering any of those, or the ciphertext/nonce, fails closed.
 - `RecoverySecret` is independent 256-bit CSPRNG. HKDF `aegis/v2/recovery-kek` is unchanged (D3). Display is Crockford Base32 with a 10-bit SHA-256 checksum and `AEGIS2-` prefix. Entropy is not reduced. v1 `AEGIS-` 160-bit keys are rejected on the v2 path (D13).
-- Generate stores only the wrap at `aegis/v2/recovery` and returns the kit file + one-time secret. Regeneration overwrites the wrap (previous secret/kit retired). Re-export returns the current kit without minting a new secret.
+- Generate stores only the wrap at `aegis/v2/recovery` and returns the kit file + one-time secret. Regeneration overwrites the wrap, and revoke deletes it; an existing vault then stops accepting the previous kit and secret. Neither changes the vault keys: a separate copy of the vault files with an old kit and its secret still holds the same RootSecret until the keys are rotated, and rotation does not alter copies made earlier. The record is local to each device, so neither action changes the record on a linked device. Re-export returns the current kit without minting a new secret.
 - Import authenticates fully, then D14 `commit`. Two workflows:
-  - **Existing v2 vault (lost passphrase):** kit + RecoverySecret + new D18 passphrase. Requires `kit.vault_id == local.vault_id` and `kit.key_epoch == local.key_epoch`. Recovered RootSecret must open current vault/audit. Re-wraps the **same** RootSecret under a fresh Argon2 salt. Old passphrase is not required. Stale or future-epoch kits are rejected. Empty-install limitation: no retained newer epoch exists to compare against.
+  - **Existing v2 vault (lost passphrase):** kit + RecoverySecret + new D18 passphrase. Accepts only the current kit: every field must match the stored record (constant-time comparison of the canonical CBOR), and none is accepted after a revoke. Recovered RootSecret must open current vault/audit. Re-wraps the **same** RootSecret under a fresh Argon2 salt. Old passphrase is not required. Empty-install limitation: there is no stored record, so it cannot tell whether a kit has been replaced.
   - **Empty store (disaster recovery):** kit is identity only. Requires a v2 `AEGIS_BACKUP_V2` for data, `backup.original_vault_id == kit.vault_id`, then re-encrypts the backup document under kit-derived keys and wraps the kit RootSecret. Ordinary backup restore without a kit still mints a new identity.
 - UI warns that kit + secret = control of the vault identity, and that the two must be stored separately. `.aegis-recovery` vs `.aegis`. The Recovery Kit is never presented as a complete empty-install backup.
 
@@ -545,7 +575,7 @@ Phase 10 is security hardening / review. Do not start it until this PR is signed
 - Parser size caps on MasterEnvelopeV2 / VaultBlobV2 / AuditBlobV2 / SyncBlobV2 (`MAX_VAULT_FILE` 16 MiB) and share/v1 CBOR before deserialize. Recovery Kit and backups already capped.
 - `persist` and `change_passphrase` now D14-commit vault+audit / envelope+audit together. Sync buffer persist uses `SecretStore::commit`.
 - Fuzz: CI smoke in `common/tests/phase10.rs`. Longer `cargo +nightly fuzz run` targets live in `fuzz/` (not a workspace member).
-- Dependency policy: `deny.toml`. `ml-dsa 0.1.1` / `ml-kem 0.3.2` / Core AEAD-KDF crates not retargeted. `RUSTSEC-2025-0141` (unmaintained bincode via freenet-stdlib) ignored with reason. Production `npm audit --omit=dev` is clean; `nanoid` GHSA is Vite-dev-only.
+- Dependency policy: `deny.toml`. `ml-dsa 0.1.1` / `ml-kem 0.3.2` / Core AEAD-KDF crates not retargeted. `RUSTSEC-2025-0141` (unmaintained bincode via freenet-stdlib) ignored with reason. `npm audit` is clean, development packages included.
 
 ## Spike notes (2026-09-06)
 

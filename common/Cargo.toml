@@ -20,10 +20,9 @@ browser = ["getrandom/js", "dep:js-sys", "dep:getrandom_04", "getrandom_04/wasm_
 # Frozen v1 fixture regen / compatibility helpers. Not a production path.
 # Enables VaultSession::create, import_bundle, and try_resume outside unit tests.
 v1-fixtures = []
-# Tiny Argon2 for native CLI tests (`AEGIS_KDF=test`). Not a WASM/production
-# generate path. Unlock of envelopes below the 64 MiB floor stays fail-closed
-# in builds without this feature (browser-wasm, vault-delegate).
-insecure-kdf = []
+# Opens existing v2 envelopes below the 64 MiB floor, never generates them.
+# Enabled by the native CLI only.
+legacy-kdf-open = []
 
 [dependencies]
 serde = { workspace = true }

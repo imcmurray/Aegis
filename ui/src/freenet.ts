@@ -4,10 +4,11 @@
  * Connects to a local Freenet peer, optionally registers the staged WASM
  * delegate, and sends CBOR VaultRequest / VaultResponse as ApplicationMessages.
  *
- * Keys (in priority order):
- *   1. ?delegateKey=&codeHash=
- *   2. ui/public/aegis_vault_delegate.hash.json (instance key + code hash)
- *   3. localStorage aegis.delegateKey / aegis.codeHash (dev fallback)
+ * Keys: production builds use only ui/public/aegis_vault_delegate.hash.json.
+ * Dev builds also take a URL override and stored keys (see delegateKeys.ts).
+ *
+ * The delegate records which web app a vault belongs to and answers only that
+ * app (D23); `take_over_vault` moves it after a Freenet prompt.
  *
  * Registration: if the delegate does not answer the startup status probe, the
  * staged WASM is registered automatically and the socket reopened (first run on
@@ -24,12 +25,15 @@ import { decodeEnvelopeResponse, encodeEnvelopeRequest } from "./cbor";
 import type { VaultRequest, VaultResponse } from "./messages";
 import { isEphemeralStorage, storageGet, storageSet } from "./storage";
 import {
-  bs58Decode,
   historyEntryTarget,
   parseDelegateHistory,
   type DelegateHistoryEntry,
   type DelegateTarget,
 } from "./delegateHistory";
+import { delegateKeysFromHashFile, resolveDelegateKeys, wsOverride } from "./delegateKeys";
+
+/** The user has to answer a prompt in the Freenet shell first. */
+const TAKEOVER_TIMEOUT_MS = 180_000;
 
 /** A previously released delegate that holds a vault the user can move (D20). */
 export type UpgradeSource = {
@@ -155,7 +159,7 @@ export async function tryCreateFreenetClient(): Promise<VaultClient | null> {
       location.port === "5173" || location.port === "4173"
         ? "127.0.0.1:7509"
         : location.host;
-    const wsHost = params.get("ws") ?? defaultHost;
+    const wsHost = wsOverride(import.meta.env.DEV, location.search) ?? defaultHost;
     const protocol =
       location.protocol === "https:" && !/^127\.|localhost/i.test(wsHost)
         ? "wss:"
@@ -269,8 +273,13 @@ export async function tryCreateFreenetClient(): Promise<VaultClient | null> {
     if (!first) return null;
     let handle: ApiHandle = first;
 
-    // Load keys from URL / localStorage / staged hash file — do NOT register yet.
-    let keys = await resolveDelegateKeys();
+    // Load keys (staged hash file; dev overrides) — do NOT register yet.
+    let keys = await resolveDelegateKeys({
+      dev: import.meta.env.DEV,
+      search: location.search,
+      loadHashFile,
+      storageGet,
+    });
 
     /**
      * Register the staged delegate WASM on this peer, then reopen the socket.
@@ -312,7 +321,7 @@ export async function tryCreateFreenetClient(): Promise<VaultClient | null> {
       console.warn(
         "[aegis/freenet] no delegate keys. Run ./scripts/build-wasm.sh then either:\n" +
           "  • open ?mode=freenet&register=1  (experimental), or\n" +
-          "  • register via fdev and set localStorage aegis.delegateKey / aegis.codeHash\n" +
+          "  • in a dev build, register via fdev and store the delegate keys\n" +
           "See docs/FREENET.md",
       );
     } else {
@@ -348,7 +357,8 @@ export async function tryCreateFreenetClient(): Promise<VaultClient | null> {
       opts?: { timeoutMs?: number },
     ): Promise<VaultResponse> => {
       const slot = target.keyB58;
-      const timeoutMs = opts?.timeoutMs ?? 15_000;
+      const isTakeover = req.op === "take_over_vault";
+      const timeoutMs = opts?.timeoutMs ?? (isTakeover ? TAKEOVER_TIMEOUT_MS : 15_000);
       const isCurrent = !!keys && target.keyB58 === keys.keyB58;
       const run = async (): Promise<VaultResponse> => {
         try {
@@ -370,7 +380,7 @@ export async function tryCreateFreenetClient(): Promise<VaultClient | null> {
             const idx = h.pending.findIndex((p) => p.resolve === resolve);
             if (idx >= 0) h.pending.splice(idx, 1);
             // A late reply must not reach a later waiter: reopen next time.
-            if (!isCurrent) h.alive = false;
+            if (!isCurrent || isTakeover) h.alive = false;
             reject(
               new Error(
                 "Delegate request timed out. The vault-delegate may not be registered on this peer.",
@@ -447,7 +457,15 @@ export async function tryCreateFreenetClient(): Promise<VaultClient | null> {
         const src = source.target;
         let sourceUnlocked = false;
         try {
-          const u = await requestTo(src, { op: "unlock", passphrase });
+          let u = await requestTo(src, { op: "unlock", passphrase });
+          // The old vault belongs to another web app: take it over once (D23).
+          if (u.type === "error" && u.code === "origin_refused") {
+            const t = await requestTo(src, { op: "take_over_vault", passphrase });
+            if (t.type !== "ok") {
+              return { ok: false, message: errText(t, "Could not take over the previous vault.") };
+            }
+            u = await requestTo(src, { op: "unlock", passphrase });
+          }
           if (u.type !== "unlocked") {
             return { ok: false, message: errText(u, "Could not unlock the previous vault.") };
           }
@@ -672,12 +690,8 @@ async function tryRegisterDelegate(
     console.warn("[aegis/freenet] no hash file — run ./scripts/build-wasm.sh");
     return null;
   }
-  const hashJson = (await hashRes.json()) as {
-    code_hash_b58: string;
-    code_hash_bytes: number[];
-    instance_key_b58?: string;
-    instance_key_bytes?: number[];
-  };
+  const keys = delegateKeysFromHashFile(await hashRes.json());
+  if (!keys) return null;
 
   const wasmRes = await fetch(wasmUrl);
   if (!wasmRes.ok) {
@@ -685,21 +699,7 @@ async function tryRegisterDelegate(
     return null;
   }
   const wasm = new Uint8Array(await wasmRes.arrayBuffer());
-  const codeHash = hashJson.code_hash_bytes;
-  if (codeHash.length !== 32) return null;
-
-  // Instance key = blake3(code_hash || empty params)
-  const instanceBytes =
-    hashJson.instance_key_bytes && hashJson.instance_key_bytes.length === 32
-      ? hashJson.instance_key_bytes
-      : codeHash; // fallback (incorrect but better than nothing)
-
-  const keys: DelegateKeys = {
-    keyBytes: [...instanceBytes],
-    hashBytes: [...codeHash],
-    keyB58: hashJson.instance_key_b58 ?? hashJson.code_hash_b58,
-    hashB58: hashJson.code_hash_b58,
-  };
+  const codeHash = keys.hashBytes;
 
   const clientReqModule = await import("@freenetorg/freenet-stdlib/client-request");
   const {
@@ -756,70 +756,16 @@ async function tryRegisterDelegate(
   api.sendRequest(clientReq);
   console.log("[aegis/freenet] RegisterDelegate sent (may take a few seconds / reconnect)");
 
-  storageSet("aegis.delegateKey", keys.keyB58);
-  storageSet("aegis.codeHash", keys.hashB58);
+  if (import.meta.env.DEV) {
+    storageSet("aegis.delegateKey", keys.keyB58);
+    storageSet("aegis.codeHash", keys.hashB58);
+  }
   return keys;
 }
 
-async function resolveDelegateKeys(): Promise<DelegateKeys | null> {
-  const params = new URLSearchParams(location.search);
-  const fromB58 = (keyB58: string, hashB58: string): DelegateKeys | null => {
-    try {
-      return {
-        keyBytes: Array.from(bs58Decode(keyB58)),
-        hashBytes: Array.from(bs58Decode(hashB58)),
-        keyB58,
-        hashB58,
-      };
-    } catch (e) {
-      console.warn("[aegis/freenet] bad base58 keys", e);
-      return null;
-    }
-  };
-
-  // 1. Explicit URL override.
-  const urlKey = params.get("delegateKey");
-  const urlHash = params.get("codeHash");
-  if (urlKey && urlHash) {
-    const k = fromB58(urlKey, urlHash);
-    if (k) return k;
-  }
-
-  // 2. The delegate this build ships. It must win over localStorage: every web
-  //    container on a node shares the node's origin, so keys cached by an older
-  //    Aegis build would otherwise pin this one to a stale (or unregistered)
-  //    delegate. Older vaults are reached through the D20 history, not here.
-  try {
-    const hashUrl = new URL("aegis_vault_delegate.hash.json", location.href).href;
-    const res = await fetch(hashUrl);
-    if (res.ok) {
-      const j = (await res.json()) as {
-        code_hash_b58: string;
-        code_hash_bytes: number[];
-        instance_key_b58?: string;
-        instance_key_bytes?: number[];
-      };
-      if (j.code_hash_bytes.length === 32) {
-        const inst =
-          j.instance_key_bytes && j.instance_key_bytes.length === 32
-            ? j.instance_key_bytes
-            : j.code_hash_bytes;
-        return {
-          keyBytes: [...inst],
-          hashBytes: [...j.code_hash_bytes],
-          keyB58: j.instance_key_b58 ?? j.code_hash_b58,
-          hashB58: j.code_hash_b58,
-        };
-      }
-    }
-  } catch {
-    /* fall through */
-  }
-
-  // 3. Keys saved by a manual register (dev setups without a staged hash file).
-  const storedKey = storageGet("aegis.delegateKey");
-  const storedHash = storageGet("aegis.codeHash");
-  if (storedKey && storedHash) return fromB58(storedKey, storedHash);
-  return null;
+async function loadHashFile(): Promise<unknown | null> {
+  const hashUrl = new URL("aegis_vault_delegate.hash.json", location.href).href;
+  const res = await fetch(hashUrl);
+  return res.ok ? res.json() : null;
 }
 
