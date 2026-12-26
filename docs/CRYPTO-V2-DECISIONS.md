@@ -333,7 +333,7 @@ Implemented in PR C2:
 - **`frame-ancestors` is not in the meta policy.** CSP Level 3 ignores `frame-ancestors` on a `<meta>` element. GitHub Pages cannot set CSP HTTP headers, so clickjacking protection is **not** an active control on that host. If a reverse proxy/CDN later serves Aegis, add `Content-Security-Policy: …; frame-ancestors 'none'` as a response header.
 - `connect-src` is `'self'` plus exact optional-mode origins: `http://127.0.0.1:8787` (dev vault) and `ws://127.0.0.1:7509` (Freenet). Default browser-vault mode does not need those.
 - Runtime JS is the Vite bundle from `node_modules` (self-hosted). CI fails if the production HTML has `http(s):` script src.
-- `npm ci` only (no `npm install` fallback). `cargo test --workspace --locked` in `.github/workflows/ci.yml` and before Pages deploy.
+- `npm ci` only (no `npm install` fallback). `cargo test --workspace --locked` in `.github/workflows/ci.yml`. Pages deploy waits for the whole CI workflow (tests and audits) to pass on the same commit.
 - `wasm-bindgen-cli` **0.2.126 --locked** with no unpinned fallback, matching `tools/browser-wasm`.
 
 Not in 1c: fuzzing, `cargo deny` full advisory policy, claiming XSS-proof. Those stay Phase 10.
@@ -575,7 +575,7 @@ Phase 10 is security hardening / review. Do not start it until this PR is signed
 - Parser size caps on MasterEnvelopeV2 / VaultBlobV2 / AuditBlobV2 / SyncBlobV2 (`MAX_VAULT_FILE` 16 MiB) and share/v1 CBOR before deserialize. Recovery Kit and backups already capped.
 - `persist` and `change_passphrase` now D14-commit vault+audit / envelope+audit together. Sync buffer persist uses `SecretStore::commit`.
 - Fuzz: CI smoke in `common/tests/phase10.rs`. Longer `cargo +nightly fuzz run` targets live in `fuzz/` (not a workspace member).
-- Dependency policy: `deny.toml`. `ml-dsa 0.1.1` / `ml-kem 0.3.2` / Core AEAD-KDF crates not retargeted. `RUSTSEC-2025-0141` (unmaintained bincode via freenet-stdlib) ignored with reason. Production `npm audit --omit=dev` is clean; `nanoid` GHSA is Vite-dev-only.
+- Dependency policy: `deny.toml`. `ml-dsa 0.1.1` / `ml-kem 0.3.2` / Core AEAD-KDF crates not retargeted. `RUSTSEC-2025-0141` (unmaintained bincode via freenet-stdlib) ignored with reason. `npm audit` is clean, development packages included.
 
 ## Spike notes (2026-09-06)
 

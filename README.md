@@ -54,6 +54,7 @@ Then:
 3. Share `https://YOUR_USER.github.io/Aegis/`
 
 Workflow: [`.github/workflows/pages.yml`](.github/workflows/pages.yml)  
+The deploy job runs only after the CI workflow, audits included, passes for that commit. If a new advisory or a yanked crate stops a deploy, update the package, or record an exception with its reason in `deny.toml` (and `.cargo/audit.toml` for an advisory).  
 Local package only: `./scripts/deploy-github-pages.sh`
 
 ## Developer quick start
