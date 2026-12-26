@@ -24,6 +24,7 @@
 - Revoking or regenerating a Recovery Kit keeps the same vault keys until they are rotated. The UI says so and offers key rotation right after either action.
 - After a key rotation that keeps or mints a recovery secret, the UI downloads the new kit file.
 - The delegate WASM hash changes.
+- `aegis-dev-vault-server` serves the local Vite UI only: it checks `Host` and `Origin`, requires a per-start token for vault requests (open the UI URL it prints), listens on loopback unless `--allow-non-loopback` is given, and creates its data directory with mode 0700.
 
 ### Security
 

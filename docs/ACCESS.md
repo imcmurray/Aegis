@@ -60,7 +60,7 @@ Details: [FREENET.md](./FREENET.md) · [PUBLISH.md](./PUBLISH.md)
 
 ```bash
 cargo run -p aegis-dev-vault-server
-# UI: ?mode=dev
+# UI: open the URL the server prints
 ```
 
 ## Modes cheat sheet
@@ -70,7 +70,7 @@ cargo run -p aegis-dev-vault-server
 | Browser (default) | _(none)_ or `?mode=browser` | Browser only |
 | Native CLI | `aegis` | `~/.local/share/aegis/` |
 | Freenet | Freenet web container URL | Local Freenet peer |
-| Dev | `?mode=dev` | Rust vault server on :8787 |
+| Dev | URL printed by the server (`?mode=dev`) | Rust vault server on :8787 |
 | Mock | `?mode=mock` | Demo only — not for real secrets |
 
 Full matrix: [MODES.md](./MODES.md)

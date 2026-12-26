@@ -30,7 +30,7 @@ You do **not** need Freenet. See [docs/ACCESS.md](docs/ACCESS.md).
 | **browser** (default) | `/` | Browser only |
 | **native CLI** | `aegis` (no URL) | attested binary from the GitHub Release (see [docs/CLI.md](docs/CLI.md)) |
 | freenet | Freenet web container URL ([docs/FREENET.md](docs/FREENET.md)) | `freenet local` |
-| dev | `?mode=dev` | `cargo run -p aegis-dev-vault-server` |
+| dev | URL printed by the server (`?mode=dev`) | `cargo run -p aegis-dev-vault-server` |
 | mock | `?mode=mock` | Demo only |
 
 Details: [docs/MODES.md](docs/MODES.md)

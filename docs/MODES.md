@@ -7,7 +7,7 @@ You can use Aegis **without Freenet**. Freenet is an **optional** backend.
 | **browser** (default) | `/` or `?mode=browser` | Just a browser | Real (WASM Argon2id + XChaCha20) | IndexedDB on that browser |
 | **native CLI** | _(none — not a web UI)_ | `aegis` binary | Real (native Rust, same `dispatch`) | `~/.local/share/aegis/` |
 | **freenet** | Freenet web container | Local Freenet peer | Real (vault-delegate) | Freenet secret store |
-| **dev** | `?mode=dev` | `aegis-dev-vault-server` | Real (native Rust) | `~/.local/share/aegis-dev` |
+| **dev** | URL printed by the server (`?mode=dev`) | `aegis-dev-vault-server` | Real (native Rust) | `~/.local/share/aegis-dev` |
 | **mock** | `?mode=mock` | Nothing | Weak (demo only) | Memory / storage helper |
 
 Native CLI is a **fourth production backend**, not a wrapper around the dev HTTP server. No TCP. See [CLI.md](./CLI.md).
@@ -39,7 +39,7 @@ See [FREENET.md](./FREENET.md) and [PUBLISH.md](./PUBLISH.md).
 
 ```bash
 cargo run -p aegis-dev-vault-server
-# UI: ?mode=dev
+# UI: open the URL the server prints
 ```
 
 ## GitHub Pages

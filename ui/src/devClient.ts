@@ -3,6 +3,7 @@
  */
 
 import { decodeResponse, encodeRequest } from "./cbor";
+import { DEV_TOKEN_HEADER, devToken } from "./devToken";
 import type { VaultRequest, VaultResponse } from "./messages";
 import type { VaultClient } from "./freenet";
 
@@ -19,11 +20,14 @@ export class DevVaultClient implements VaultClient {
 
   async request(req: VaultRequest): Promise<VaultResponse> {
     const body = encodeRequest(req);
+    const headers: Record<string, string> = { "Content-Type": "application/cbor" };
+    const token = devToken(this.baseUrl);
+    if (token) headers[DEV_TOKEN_HEADER] = token;
     let res: Response;
     try {
       res = await fetch(`${this.baseUrl}/v1/vault`, {
         method: "POST",
-        headers: { "Content-Type": "application/cbor" },
+        headers,
         body: body as BodyInit,
       });
     } catch (e) {
@@ -31,6 +35,15 @@ export class DevVaultClient implements VaultClient {
         type: "error",
         code: "internal",
         message: `dev server unreachable at ${this.baseUrl} (${e instanceof Error ? e.message : String(e)}). Run: cargo run -p aegis-dev-vault-server`,
+      };
+    }
+
+    if (res.status === 401) {
+      return {
+        type: "error",
+        code: "internal",
+        message:
+          "dev server needs the token for this run. Open the UI URL printed by aegis-dev-vault-server.",
       };
     }
 
