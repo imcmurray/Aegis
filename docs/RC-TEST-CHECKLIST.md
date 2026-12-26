@@ -239,18 +239,26 @@ Not part of automated RC validation (no peer). High-value if two Freenet-enabled
 
 ## Real Freenet node
 
-Run before release; the shell prompt and origin handling can't be tested automatically.
+Run before release. Automated browser tests do not cover this part. Use nodes in network mode: `freenet local` does not show delegate prompts.
 
-- [ ] Create a vault from the web container, lock, and unlock it
-- [ ] Upgrade a 2.0.2 vault; it unlocks with the same entries
-- [ ] A second web container (another contract id) is refused
-- [ ] Takeover from the second container shows the prompt in the Freenet shell, naming both app ids
-- [ ] **Allow**: the second container unlocks with the same entries and the first is refused
-- [ ] **Cancel**: nothing changes and the first container still works
-- [ ] No answer: the page times out, nothing changes, and an answer after 5 minutes does nothing
-- [ ] The final reply to the takeover reaches the page
-- [ ] The page never sees the prompt's `request_id`
-- [ ] The page can't answer the prompt itself
+Checked for 2.1.0 with Freenet 1.0.0 on a private two-node network (one gateway, one peer, test vaults, Chromium):
+
+- [x] Create a vault from the web container, lock, and unlock it
+- [x] Upgrade a 2.0.2 vault; it unlocks with the same entries, and Sync works
+- [x] A second web container (another contract id) is refused
+- [x] Takeover from the second container shows the prompt in the Freenet shell, naming both app ids
+- [x] **Allow**: the second container unlocks with the same entries and the first is refused
+- [x] **Cancel**: nothing changes and the first container still works
+- [x] No answer: the node closes the prompt after 60 seconds, the page says the takeover was not confirmed, and nothing changes
+- [x] The final reply to the takeover reaches the page
+- [x] The page never sees the prompt's `request_id`
+- [x] The page can't answer the prompt itself
+
+For a person, on the public network:
+
+- [ ] After publishing, open the web container on an everyday node and unlock or upgrade a test vault
+- [ ] Repeat on a second computer and Sync between the two (section 15)
+- [ ] Repeat once in Firefox
 
 ## 16. v1 compatibility / migration
 

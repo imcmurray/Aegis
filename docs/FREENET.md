@@ -58,6 +58,9 @@ vault" below). A page outside a Freenet web container, such as Vite with
 there. To test the delegate locally, publish the web container to your local
 node. Use `?mode=dev` for UI work.
 
+`freenet local` does not show delegate prompts (seen with 1.0.0), so moving a
+vault to another web app can only be tested on a node in network mode.
+
 ```bash
 ./scripts/package-release.sh
 freenet local   # other terminal
@@ -135,7 +138,7 @@ Badge should read **`freenet delegate`** when keys work and the peer answers.
 
 The delegate records the web app (contract instance id) that a vault belongs to, when that app creates, unlocks, imports, migrates or links it. From then on every request except `status` is served only to that app; others get `origin_refused`. A vault moved from 2.0.2 has no record and is adopted at its next successful unlock.
 
-If Aegis is published under a new web-container id, unlocking there offers to move the vault. Enter your current passphrase, then answer the prompt the Freenet shell shows (**Allow** or **Cancel**, within 5 minutes). Afterwards the old address can no longer open the vault. If you lost the passphrase, reset it with your Recovery Kit from the old address first. Design: `docs/CRYPTO-V2-DECISIONS.md` D23.
+If Aegis is published under a new web-container id, unlocking there offers to move the vault. Enter your current passphrase, then answer the prompt the Freenet shell shows (**Allow** or **Cancel**). Freenet 1.0.0 closes the prompt after 60 seconds and treats that as **Cancel**; you can start again. Afterwards the old address can no longer open the vault. If you lost the passphrase, reset it with your Recovery Kit from the old address first. Design: `docs/CRYPTO-V2-DECISIONS.md` D23.
 
 ### How a Freenet session stays unlocked
 
