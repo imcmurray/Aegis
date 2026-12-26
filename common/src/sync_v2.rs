@@ -16,7 +16,7 @@ use crate::crypto::transcript::{
     build_sync_signing_transcript, build_sync_transition_transcript,
 };
 use crate::crypto::{CryptoError, MAGIC_SYNC_V2};
-use crate::sync::{data_differs, doc_rank, merge_docs, SyncAction, SyncReport};
+use crate::sync::{data_differs, merge_docs, SyncAction, SyncReport};
 use crate::types::{unix_now, VaultDocument};
 use crate::vault::{SecretStore, StoreOp, VaultError};
 use serde::{Deserialize, Serialize};
@@ -557,7 +557,12 @@ pub fn check_monotonic(
             if rev.counter <= prev.counter {
                 return Err(VaultError::Msg("replayed or stale revision".into()));
             }
-            if rev.parent_hash != prev.revision_hash {
+            // The parent is checked only for the direct successor. The shared
+            // state keeps the newest revision per device, so after a gap the
+            // parent is a revision this device never saw.
+            if prev.counter.checked_add(1) == Some(rev.counter)
+                && rev.parent_hash != prev.revision_hash
+            {
                 return Err(VaultError::Msg("history substitution".into()));
             }
             Ok(hash)
@@ -565,46 +570,106 @@ pub fn check_monotonic(
     }
 }
 
-/// Apply a remote revision that has already passed hybrid verify + identity match.
+/// What happened to one current-epoch revision.
+enum RevisionOutcome {
+    /// Merged now. `changed` is true when vault data changed.
+    Applied { changed: bool },
+    /// Already applied by an earlier sync.
+    Skipped,
+    Refused,
+}
+
+/// Apply a revision that has already passed hybrid verify + identity match.
 fn apply_verified_revision(
     keys: &OperationalKeys,
     vault_id: [u8; 16],
     key_epoch: u32,
-    local_identity: &HybridSyncIdentityV2,
     accepted: &mut SyncAcceptedTableV2,
     local_doc: &mut VaultDocument,
     device_id: &str,
     rev: &EncryptedRevisionV2,
-) -> Result<bool, VaultError> {
-    if rev.vault_id_bytes().ok() != Some(vault_id) {
-        return Ok(false);
+) -> RevisionOutcome {
+    if let Some(prev) = accepted.get(&rev.device_id, rev.key_epoch) {
+        if prev.counter == rev.counter && rev.revision_hash().ok() == Some(prev.revision_hash) {
+            return RevisionOutcome::Skipped;
+        }
     }
-    if rev.key_epoch != key_epoch {
-        return Ok(false);
-    }
-    if &rev.identity() != local_identity {
-        return Ok(false);
-    }
-    let hash = match check_monotonic(accepted, rev) {
-        Ok(h) => h,
-        Err(_) => return Ok(false),
+    let Ok(hash) = check_monotonic(accepted, rev) else {
+        return RevisionOutcome::Refused;
     };
-    let remote_doc = match open_doc_from_sync_v2(keys, vault_id, key_epoch, &rev.ciphertext) {
-        Ok(d) => d,
-        Err(_) => return Ok(false),
+    let Ok(remote_doc) = open_doc_from_sync_v2(keys, vault_id, key_epoch, &rev.ciphertext) else {
+        return RevisionOutcome::Refused;
     };
     let before = local_doc.clone();
-    if doc_rank(&remote_doc) > doc_rank(local_doc)
-        && (local_doc.entries.is_empty() || remote_doc.meta.updated_at > local_doc.meta.updated_at)
+    if local_doc.entries.is_empty() && local_doc.folders.is_empty() && local_doc.deleted.is_empty()
     {
-        let keep = device_id.to_string();
         *local_doc = remote_doc;
-        local_doc.meta.device_id = keep;
+        local_doc.meta.device_id = device_id.to_string();
     } else {
         *local_doc = merge_docs(local_doc, &remote_doc, device_id);
     }
     accepted.record(rev.device_id.clone(), rev.key_epoch, rev.counter, hash);
-    Ok(data_differs(&before, local_doc))
+    RevisionOutcome::Applied {
+        changed: data_differs(&before, local_doc),
+    }
+}
+
+/// Identities this vault trusts, each with its key epoch.
+type TrustedIdentities = Vec<(u32, HybridSyncIdentityV2)>;
+
+/// Work out the trusted identities (the current one, plus earlier ones reached
+/// backwards through transitions) and the transitions that may be stored.
+fn trust_from_transitions(
+    vault_id: [u8; 16],
+    key_epoch: u32,
+    identity: &HybridSyncIdentityV2,
+    candidates: Vec<SyncIdentityTransitionV2>,
+) -> (TrustedIdentities, Vec<SyncIdentityTransitionV2>) {
+    let mut valid: Vec<SyncIdentityTransitionV2> = Vec::new();
+    for t in candidates {
+        if !valid.contains(&t)
+            && t.vault_id_bytes().ok() == Some(vault_id)
+            && verify_transition_v2(&t).is_ok()
+        {
+            valid.push(t);
+        }
+    }
+    let mut trusted: TrustedIdentities = vec![(key_epoch, identity.clone())];
+    let is_trusted = |trusted: &TrustedIdentities, epoch: u32, id: &HybridSyncIdentityV2| {
+        trusted.iter().any(|(e, i)| *e == epoch && i == id)
+    };
+    loop {
+        let mut added = false;
+        for t in &valid {
+            if is_trusted(&trusted, t.new_epoch, &t.new_identity)
+                && !is_trusted(&trusted, t.old_epoch, &t.old_identity)
+            {
+                trusted.push((t.old_epoch, t.old_identity.clone()));
+                added = true;
+            }
+        }
+        if !added {
+            break;
+        }
+    }
+    valid.retain(|t| {
+        is_trusted(&trusted, t.new_epoch, &t.new_identity)
+            || is_trusted(&trusted, t.old_epoch, &t.old_identity)
+    });
+    (trusted, valid)
+}
+
+/// Whether `rev` belongs to this vault and verifies under a trusted identity for
+/// its epoch. The identity is never taken from the revision itself.
+fn is_trusted_revision(
+    vault_id: [u8; 16],
+    trusted: &[(u32, HybridSyncIdentityV2)],
+    rev: &EncryptedRevisionV2,
+) -> bool {
+    rev.vault_id_bytes().ok() == Some(vault_id)
+        && trusted
+            .iter()
+            .any(|(epoch, id)| *epoch == rev.key_epoch && verify_revision_v2(id, rev).is_ok())
 }
 
 pub fn sync_vault_v2(
@@ -632,23 +697,31 @@ pub fn sync_vault_v2(
         }
     }
 
+    let trusted = [(key_epoch, local_identity.clone())];
     let mut applied_remote = false;
+    let mut refused = 0u32;
     let remote_snapshot = state.revisions.clone();
+    // Current-epoch revisions that verify, and those of them that were not refused.
+    let mut verified: Vec<&EncryptedRevisionV2> = Vec::new();
+    let mut accepted_revs: Vec<&EncryptedRevisionV2> = Vec::new();
     for rev in &remote_snapshot {
-        if verify_revision_v2(&local_identity, rev).is_err() {
+        if rev.key_epoch != key_epoch {
             continue;
         }
-        if apply_verified_revision(
-            keys,
-            vault_id,
-            key_epoch,
-            &local_identity,
-            accepted,
-            local_doc,
-            device_id,
-            rev,
-        )? {
-            applied_remote = true;
+        if !is_trusted_revision(vault_id, &trusted, rev) {
+            refused = refused.saturating_add(1);
+            continue;
+        }
+        verified.push(rev);
+        match apply_verified_revision(
+            keys, vault_id, key_epoch, accepted, local_doc, device_id, rev,
+        ) {
+            RevisionOutcome::Applied { changed } => {
+                applied_remote |= changed;
+                accepted_revs.push(rev);
+            }
+            RevisionOutcome::Skipped => accepted_revs.push(rev),
+            RevisionOutcome::Refused => refused = refused.saturating_add(1),
         }
     }
 
@@ -657,31 +730,40 @@ pub fn sync_vault_v2(
         local_doc.meta.updated_at = unix_now().max(local_doc.meta.updated_at);
     }
 
-    if let Some(prev) = accepted.get(device_id, key_epoch) {
-        if prev.counter > *counter {
-            *counter = prev.counter;
-        }
+    let own = verified
+        .iter()
+        .filter(|r| r.device_id == device_id)
+        .max_by_key(|r| r.counter)
+        .copied();
+    let own_accepted = accepted
+        .get(device_id, key_epoch)
+        .map(|e| (e.counter, e.revision_hash));
+    if let Some((accepted_counter, _)) = own_accepted {
+        *counter = (*counter).max(accepted_counter);
+    }
+    if let Some(rev) = own {
+        *counter = (*counter).max(rev.counter);
     }
 
-    let already_semantic = remote_snapshot.iter().any(|rev| {
+    let already = accepted_revs.iter().any(|rev| {
         open_doc_from_sync_v2(keys, vault_id, key_epoch, &rev.ciphertext)
             .map(|d| !data_differs(&d, local_doc))
             .unwrap_or(false)
     });
 
-    let ciphertext = seal_doc_for_sync_v2(keys, vault_id, key_epoch, local_doc)?;
-    let content_hash = *blake3::hash(&ciphertext).as_bytes();
-    let already = already_semantic
-        || state
-            .revisions
-            .iter()
-            .any(|r| r.ciphertext_hash == content_hash && r.key_epoch == key_epoch);
-
     let published = if !already {
-        let parent = accepted
-            .get(device_id, key_epoch)
-            .map(|e| e.revision_hash)
-            .unwrap_or([0u8; 32]);
+        let ciphertext = seal_doc_for_sync_v2(keys, vault_id, key_epoch, local_doc)?;
+        let parent = match (own, own_accepted) {
+            (Some(rev), a) if a.map_or(true, |(c, _)| rev.counter >= c) => rev.revision_hash()?,
+            (_, Some((_, hash))) => hash,
+            _ => [0u8; 32],
+        };
+        // A full state keeps the highest counters, so start above the lowest one.
+        if own.is_none() && verified.len() >= VaultSyncStateV2::MAX_REVISIONS {
+            if let Some(lowest) = verified.iter().map(|r| r.counter).min() {
+                *counter = (*counter).max(lowest);
+            }
+        }
         *counter = counter.saturating_add(1);
         let rev = sign_revision_v2(
             &signer,
@@ -694,7 +776,17 @@ pub fn sync_vault_v2(
         )?;
         let hash = rev.revision_hash()?;
         verify_revision_v2(&local_identity, &rev)?;
-        state.upsert(rev);
+        // An entry under our id that does not verify must not outrank ours.
+        state.revisions.retain(|r| {
+            r.device_id != device_id
+                || r.key_epoch != key_epoch
+                || is_trusted_revision(vault_id, &trusted, r)
+        });
+        if !(state.upsert(rev.clone()) && state.revisions.contains(&rev)) {
+            return Err(VaultError::Msg(
+                "this device's revision could not be stored".into(),
+            ));
+        }
         accepted.record(device_id.to_string(), key_epoch, *counter, hash);
         true
     } else {
@@ -707,7 +799,7 @@ pub fn sync_vault_v2(
         (true, false) => SyncAction::Pulled,
         (true, true) => SyncAction::Merged,
     };
-    Ok(SyncReport {
+    let mut report = SyncReport {
         action,
         remote_revisions: state.revisions.len() as u32,
         detail: match action {
@@ -715,8 +807,13 @@ pub fn sync_vault_v2(
             SyncAction::Pulled => "applied remote changes".into(),
             SyncAction::Merged => "merged local and remote".into(),
             SyncAction::Pushed => "published local vault".into(),
+            // Set by `add_refused` below.
+            SyncAction::Refused => String::new(),
         },
-    })
+        refused: 0,
+    };
+    report.add_refused(refused);
+    Ok(report)
 }
 
 /// In-memory v2 MVR + accepted table, loaded/committed via the secret store.
@@ -724,11 +821,20 @@ pub struct StoreSyncBufferV2 {
     pub state: VaultSyncStateV2,
     pub accepted: SyncAcceptedTableV2,
     pub counter: SyncCounterV2,
+    vault_id: [u8; 16],
+    key_epoch: u32,
+    identity: HybridSyncIdentityV2,
 }
 
 impl StoreSyncBufferV2 {
-    pub fn load(store: &dyn SecretStore, key_epoch: u32) -> Result<Self, String> {
-        let state = match store.get(SECRET_SYNC_STATE_V2) {
+    /// Loads stored state and keeps only revisions and transitions that verify.
+    pub fn load(
+        store: &dyn SecretStore,
+        vault_id: [u8; 16],
+        key_epoch: u32,
+        identity: &HybridSyncIdentityV2,
+    ) -> Result<Self, String> {
+        let stored = match store.get(SECRET_SYNC_STATE_V2) {
             None => VaultSyncStateV2::default(),
             Some(bytes) if bytes.is_empty() => VaultSyncStateV2::default(),
             Some(bytes) => decode_state_v2(&bytes).map_err(|e| e.to_string())?,
@@ -759,30 +865,72 @@ impl StoreSyncBufferV2 {
                 }
             }
         };
-        let mut buf = Self {
-            state,
-            accepted,
-            counter,
-        };
+        let mut candidates = stored.transitions;
         if let Some(bytes) = store.get(SECRET_SYNC_TRANSITION_V2) {
             if !bytes.is_empty() {
                 if let Ok(t) = decode_cbor::<SyncIdentityTransitionV2>(&bytes) {
-                    if !buf.state.transitions.iter().any(|e| e == &t) {
-                        buf.state.transitions.push(t);
-                    }
+                    candidates.push(t);
                 }
             }
         }
-        Ok(buf)
+        let (trusted, transitions) =
+            trust_from_transitions(vault_id, key_epoch, identity, candidates);
+        let mut state = VaultSyncStateV2 {
+            revisions: Vec::new(),
+            transitions,
+        };
+        for rev in stored.revisions {
+            if is_trusted_revision(vault_id, &trusted, &rev) {
+                state.upsert(rev);
+            }
+        }
+        state.prune();
+        Ok(Self {
+            state,
+            accepted,
+            counter,
+            vault_id,
+            key_epoch,
+            identity: identity.clone(),
+        })
     }
 
-    pub fn merge_remote_cbor(&mut self, bytes: &[u8]) -> Result<(), String> {
+    /// Merges verified remote revisions; returns how many were refused.
+    pub fn merge_remote_cbor(&mut self, bytes: &[u8]) -> Result<u32, String> {
         if bytes.is_empty() {
-            return Ok(());
+            return Ok(0);
         }
         let remote = decode_state_v2(bytes).map_err(|e| e.to_string())?;
-        self.state.merge(&remote);
-        Ok(())
+        let mut candidates = std::mem::take(&mut self.state.transitions);
+        candidates.extend(remote.transitions);
+        let (trusted, transitions) =
+            trust_from_transitions(self.vault_id, self.key_epoch, &self.identity, candidates);
+        self.state.transitions = transitions;
+
+        let mut refused = 0u32;
+        for rev in remote.revisions {
+            if self.state.revisions.contains(&rev) {
+                continue;
+            }
+            if !is_trusted_revision(self.vault_id, &trusted, &rev) {
+                refused = refused.saturating_add(1);
+                continue;
+            }
+            let conflicting = self.state.revisions.iter().any(|s| {
+                s.device_id == rev.device_id
+                    && s.key_epoch == rev.key_epoch
+                    && s.counter == rev.counter
+                    && s.revision_hash().ok() != rev.revision_hash().ok()
+            });
+            if conflicting {
+                refused = refused.saturating_add(1);
+            } else {
+                // Keeps the stored revision when it is as new or newer.
+                self.state.upsert(rev);
+            }
+        }
+        self.state.prune();
+        Ok(refused)
     }
 
     pub fn commit(&self, store: &mut dyn SecretStore) -> Result<(), String> {
@@ -795,7 +943,25 @@ impl StoreSyncBufferV2 {
             .map_err(|e| format!("atomic commit failed: {e}"))
     }
 
-    pub fn encode_cbor(&self) -> Result<Vec<u8>, String> {
-        encode_cbor(&self.state)
+    /// CBOR of the part of the state that belongs to the current identity.
+    pub fn encode_for_contract(&self) -> Result<Vec<u8>, String> {
+        let view = VaultSyncStateV2 {
+            revisions: self
+                .state
+                .revisions
+                .iter()
+                .filter(|r| r.key_epoch == self.key_epoch && r.identity() == self.identity)
+                .cloned()
+                .collect(),
+            transitions: self
+                .state
+                .transitions
+                .iter()
+                .filter(|t| t.old_identity == self.identity || t.new_identity == self.identity)
+                .take(VaultSyncStateV2::MAX_TRANSITIONS)
+                .cloned()
+                .collect(),
+        };
+        encode_cbor(&view)
     }
 }

@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- A device that was offline while another device synced several times catches up on its next sync, including devices that are behind today. No reset or migration is needed.
+- Sync merges the two vaults in every case, so entries added on either device are kept and deletions on either device stay deleted. Folder deletions are now recorded and carried to other devices.
+- Only revisions that verify for this vault are stored, and the published state holds only revisions for the current sync identity.
+- A refused revision shows in the sync result: the action is `"refused"` when nothing else happened, and the detail gives the count.
+- Wire formats, crypto suites and the pinned contracts are unchanged. The delegate WASM hash changes.
+
 ### Changed
 
 - The footer's "freenet" link and the Settings button open Aegis's Freenet web container (through freenet.org's open-on-your-node link), not `?mode=freenet`, which cannot work from GitHub Pages because the node refuses WebSockets from that origin. Labels say "Aegis on Freenet" rather than "Freenet mode".

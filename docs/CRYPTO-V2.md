@@ -1126,6 +1126,8 @@ for the same device and epoch unless operating in an explicit recovery workflow.
 
 Use parent hashes or revision hashes to detect history substitution.
 
+The exact rule: a revision with the previously accepted counter + 1 must name the previously accepted revision hash as its parent. A revision with a higher counter is accepted with any parent, because the shared state keeps only the newest revision per device.
+
 Untrusted network storage must not be able to silently roll the vault back without detection when a device retains newer state.
 
 ---

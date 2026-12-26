@@ -495,16 +495,18 @@ impl VaultSessionV2 {
         store: &mut dyn SecretStore,
         remote_state: &[u8],
     ) -> Result<crate::messages::VaultResponse, VaultError> {
-        let mut buf = StoreSyncBufferV2::load(store, self.key_epoch)
+        let identity = HybridSyncSigner::from_operational_keys(&self.keys).identity();
+        let mut buf = StoreSyncBufferV2::load(store, self.vault_id, self.key_epoch, &identity)
             .map_err(|e| VaultError::Msg(format!("sync load: {e}")))?;
-        buf.merge_remote_cbor(remote_state)
+        let refused = buf
+            .merge_remote_cbor(remote_state)
             .map_err(|e| VaultError::Msg(format!("sync remote merge: {e}")))?;
         let device_id = self.doc.meta.device_id.clone();
         // Pre-merge snapshot: it already holds every local edit, so any difference
         // after the sync comes from another device (D22).
         let before = self.doc.clone();
         let mut counter = buf.counter.counter;
-        let report = crate::sync_v2::sync_vault_v2(
+        let synced = crate::sync_v2::sync_vault_v2(
             &self.keys,
             self.vault_id,
             self.key_epoch,
@@ -513,13 +515,24 @@ impl VaultSessionV2 {
             &mut buf.accepted,
             &mut counter,
             &mut buf.state,
-        )?;
-        buf.counter = SyncCounterV2 {
-            key_epoch: self.key_epoch,
-            counter,
+        )
+        .and_then(|report| {
+            buf.counter = SyncCounterV2 {
+                key_epoch: self.key_epoch,
+                counter,
+            };
+            buf.commit(store)
+                .map_err(|e| VaultError::Msg(format!("sync save: {e}")))?;
+            Ok(report)
+        });
+        let mut report = match synced {
+            Ok(report) => report,
+            Err(e) => {
+                self.doc = before;
+                return Err(e);
+            }
         };
-        buf.commit(store)
-            .map_err(|e| VaultError::Msg(format!("sync save: {e}")))?;
+        report.add_refused(refused);
         let remote_changed = self
             .remote_changes
             .record_merge(&before, &self.doc, unix_now());
@@ -537,12 +550,11 @@ impl VaultSessionV2 {
             crate::sync::SyncAction::Pulled => "pulled",
             crate::sync::SyncAction::UpToDate => "up_to_date",
             crate::sync::SyncAction::Merged => "merged",
+            crate::sync::SyncAction::Refused => "refused",
         };
-        let signer = HybridSyncSigner::from_operational_keys(&self.keys);
-        let identity = signer.identity();
         let params = VaultSyncParamsV2::from_identity(&identity);
         let params_cbor = encode_sync_cbor(&params).unwrap_or_default();
-        let contract_state = buf.encode_cbor().unwrap_or_default();
+        let contract_state = buf.encode_for_contract().unwrap_or_default();
         Ok(crate::messages::VaultResponse::Synced {
             action: action.into(),
             remote_revisions: report.remote_revisions,
@@ -1000,7 +1012,15 @@ impl VaultSessionV2 {
                 Ok(VaultResponse::Ok)
             }
             VaultRequest::DeleteFolder { id } => {
-                self.doc.folders.remove(&id);
+                if self.doc.folders.remove(&id).is_some() {
+                    self.doc.deleted.insert(
+                        id.clone(),
+                        Tombstone {
+                            deleted_at: unix_now(),
+                            device_id: self.doc.meta.device_id.clone(),
+                        },
+                    );
+                }
                 for e in self.doc.entries.values_mut() {
                     if e.folder_id.as_deref() == Some(id.as_str()) {
                         e.folder_id = None;
