@@ -6,9 +6,10 @@ mod clipboard;
 mod paths;
 mod rpc;
 
-use aegis_common::crypto::GeneratorPolicy;
+use aegis_common::crypto::{GeneratorPolicy, MasterEnvelopeV2, V2_MIN_MEMORY_KIB};
 use aegis_common::file_store::FileStore;
 use aegis_common::messages::{VaultRequest, VaultResponse};
+use aegis_common::session_v2::SECRET_ENVELOPE_V2;
 use aegis_common::sync::FileSyncTransport;
 use aegis_common::vault::ActiveSession;
 use args::{AgentAction, Cli, Command, CopyField};
@@ -138,6 +139,29 @@ fn run(
             )
         }
         Command::Lock => emit(json, dispatch_auto(&paths, VaultRequest::Lock)?),
+        Command::ChangePassphrase {
+            new_passphrase_file,
+        } => {
+            let current = read_passphrase(passphrase_file.as_deref(), "Current passphrase")?;
+            let new = read_passphrase(new_passphrase_file.as_deref(), "New passphrase")?;
+            if new_passphrase_file.is_none() {
+                let confirm = read_passphrase(None, "Confirm new passphrase")?;
+                if *new != *confirm {
+                    return Err("passphrases do not match".into());
+                }
+            }
+            emit(
+                json,
+                dispatch_auto(
+                    &paths,
+                    VaultRequest::ChangePassphrase {
+                        current_passphrase: current.to_string(),
+                        new_passphrase: new.to_string(),
+                        kdf_profile: None,
+                    },
+                )?,
+            )
+        }
         Command::Search { query } => emit(
             json,
             dispatch_auto(&paths, VaultRequest::ListSummaries { query })?,
@@ -237,10 +261,34 @@ fn run(
 }
 
 fn dispatch_auto(paths: &AegisPaths, req: VaultRequest) -> Result<VaultResponse, String> {
-    if let Some(_pid) = agent::running_pid(paths) {
-        return rpc::call_agent(&paths.socket_path(), &req).map_err(|e| e.to_string());
+    let is_unlock = matches!(
+        req,
+        VaultRequest::Unlock { .. } | VaultRequest::UnlockWithRecovery { .. }
+    );
+    let resp = if agent::running_pid(paths).is_some() {
+        rpc::call_agent(&paths.socket_path(), &req).map_err(|e| e.to_string())?
+    } else {
+        oneshot(paths, req)?
+    };
+    // Printed here, in the foreground process: a detached agent has no stderr.
+    if is_unlock && matches!(resp, VaultResponse::Unlocked { .. }) {
+        if let Some(memory_kib) = stored_kdf_below_floor(paths) {
+            eprintln!(
+                "warning: this vault uses a smaller key derivation setting ({memory_kib} KiB; \
+                 normal is {V2_MIN_MEMORY_KIB} KiB). Run \"aegis change-passphrase\" to re-wrap \
+                 it at normal strength."
+            );
+        }
     }
-    oneshot(paths, req)
+    Ok(resp)
+}
+
+/// Argon2 memory (KiB) of the stored v2 envelope when it is below the floor.
+fn stored_kdf_below_floor(paths: &AegisPaths) -> Option<u32> {
+    // `peek`, not `open`: opening can replay a commit the agent is still writing.
+    let bytes = FileStore::peek(paths.secrets_dir(), SECRET_ENVELOPE_V2)?;
+    let memory_kib = MasterEnvelopeV2::from_bytes(&bytes).ok()?.kdf.memory_kib;
+    (memory_kib < V2_MIN_MEMORY_KIB).then_some(memory_kib)
 }
 
 fn oneshot(paths: &AegisPaths, req: VaultRequest) -> Result<VaultResponse, String> {

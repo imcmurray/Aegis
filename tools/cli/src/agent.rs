@@ -200,9 +200,6 @@ pub fn spawn_detached(paths: &AegisPaths, lock_after: u64) -> io::Result<()> {
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
-    if crate::paths::test_kdf() {
-        cmd.env("AEGIS_KDF", "test");
-    }
     cmd.spawn()?;
     for _ in 0..100 {
         if running_pid(paths).is_some() {

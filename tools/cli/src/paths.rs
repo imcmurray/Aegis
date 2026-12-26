@@ -111,10 +111,3 @@ pub fn chmod_file(path: &Path, mode: u32) -> io::Result<()> {
     perms.set_mode(mode);
     fs::set_permissions(path, perms)
 }
-
-pub fn test_kdf() -> bool {
-    matches!(
-        std::env::var("AEGIS_KDF").ok().as_deref(),
-        Some("test") | Some("TEST")
-    )
-}

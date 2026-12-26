@@ -26,8 +26,11 @@ pub enum KdfContext {
     V2Generate,
     /// Imported v2 envelopes. Same floor as generate (v1 Mobile is v1-decoder only).
     V2Import,
-    /// Library unit tests and native CLI `AEGIS_KDF=test`. Never a WASM generate path.
-    #[cfg(any(test, feature = "insecure-kdf"))]
+    /// Existing envelopes below the 64 MiB floor. Open only; the D12 caps still apply.
+    #[cfg(any(test, feature = "legacy-kdf-open"))]
+    V2OpenExisting,
+    /// Library unit tests only.
+    #[cfg(test)]
     V2UnitTest,
 }
 
@@ -45,9 +48,9 @@ pub struct Argon2ParamsV2 {
 }
 
 impl Argon2ParamsV2 {
-    /// Production generate, or tiny params when `AEGIS_KDF=test` in CLI/unit tests.
+    /// Production generate. Library unit tests get tiny params when `AEGIS_KDF=test`.
     pub fn for_generate() -> Self {
-        #[cfg(any(test, feature = "insecure-kdf"))]
+        #[cfg(test)]
         {
             if std::env::var("AEGIS_KDF")
                 .ok()
@@ -61,7 +64,7 @@ impl Argon2ParamsV2 {
     }
 
     pub fn generate_context(&self) -> KdfContext {
-        #[cfg(any(test, feature = "insecure-kdf"))]
+        #[cfg(test)]
         {
             if self.memory_kib == 8 && self.iterations == 1 && self.parallelism == 1 {
                 return KdfContext::V2UnitTest;
@@ -71,10 +74,10 @@ impl Argon2ParamsV2 {
     }
 
     pub fn import_context(&self) -> KdfContext {
-        #[cfg(any(test, feature = "insecure-kdf"))]
+        #[cfg(any(test, feature = "legacy-kdf-open"))]
         {
             if self.memory_kib == 8 && self.iterations == 1 && self.parallelism == 1 {
-                return KdfContext::V2UnitTest;
+                return KdfContext::V2OpenExisting;
             }
         }
         KdfContext::V2Import
@@ -96,7 +99,7 @@ impl Argon2ParamsV2 {
     }
 
     /// Tiny params for unit tests of the v2 *format*. Not a production constructor.
-    #[cfg(any(test, feature = "insecure-kdf"))]
+    #[cfg(test)]
     pub fn insecure_for_tests() -> Self {
         let mut salt = vec![0u8; SALT_LEN];
         crate::rng::fill_random(&mut salt);
@@ -139,7 +142,9 @@ impl Argon2ParamsV2 {
                     return Err(CryptoError::InvalidKdfParams);
                 }
             }
-            #[cfg(any(test, feature = "insecure-kdf"))]
+            #[cfg(any(test, feature = "legacy-kdf-open"))]
+            KdfContext::V2OpenExisting => {}
+            #[cfg(test)]
             KdfContext::V2UnitTest => {}
         }
         Ok(())

@@ -38,6 +38,11 @@ pub enum Command {
     Create,
     Unlock,
     Lock,
+    /// Change the master passphrase and re-wrap the vault key at normal KDF strength.
+    ChangePassphrase {
+        #[arg(long)]
+        new_passphrase_file: Option<PathBuf>,
+    },
     Agent(AgentCmd),
     Search {
         query: Option<String>,

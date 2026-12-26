@@ -159,7 +159,7 @@ pub fn wrap_root_v2(
     vault_id: [u8; 16],
 ) -> Result<(MasterEnvelopeV2, RootSecret), CryptoError> {
     let kdf = Argon2ParamsV2::for_generate();
-    #[cfg(any(test, feature = "insecure-kdf"))]
+    #[cfg(test)]
     {
         if matches!(kdf.generate_context(), crate::crypto::KdfContext::V2UnitTest) {
             let root = RootSecret::random();
@@ -225,7 +225,7 @@ pub fn wrap_existing_root_v2_legacy_passphrase(
     )
 }
 
-#[cfg(any(test, feature = "insecure-kdf"))]
+#[cfg(test)]
 pub(crate) fn wrap_existing_root_v2_unit_test(
     passphrase: &str,
     vault_id: [u8; 16],
@@ -290,15 +290,15 @@ pub fn unwrap_root_v2(
     Ok(RootSecret::from_bytes(arr))
 }
 
-#[cfg(any(test, feature = "insecure-kdf"))]
-pub(crate) fn unwrap_root_v2_unit_test(
+#[cfg(any(test, feature = "legacy-kdf-open"))]
+pub(crate) fn unwrap_root_v2_below_floor(
     passphrase: &str,
     env: &MasterEnvelopeV2,
 ) -> Result<RootSecret, CryptoError> {
     env.validate_header()?;
-    env.kdf.validate(KdfContext::V2UnitTest)?;
+    env.kdf.validate(KdfContext::V2OpenExisting)?;
     let vault_id = env.vault_id_bytes()?;
-    let kek = derive_kek(passphrase, &env.kdf, KdfContext::V2UnitTest)?;
+    let kek = derive_kek(passphrase, &env.kdf, KdfContext::V2OpenExisting)?;
     let aad = build_master_wrap_transcript(&vault_id, env.key_epoch, LOGICAL_MASTER);
     let pt = aead::open(kek.as_bytes(), &env.wrap_nonce, &aad, &env.wrapped_root_secret)?;
     if pt.len() != 32 {

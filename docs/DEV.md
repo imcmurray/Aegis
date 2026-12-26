@@ -15,8 +15,8 @@
 ```bash
 cargo run -p aegis-cli -- --help
 cargo run -p aegis-cli -- status
-# tests / smoke (tiny Argon2 — not production)
-AEGIS_KDF=test cargo run -p aegis-cli -- --data-dir /tmp/aegis-smoke create
+# smoke (throwaway data dir)
+cargo run -p aegis-cli -- --data-dir /tmp/aegis-smoke create
 ```
 
 Data: `$AEGIS_DATA` or `~/.local/share/aegis/` (not `aegis-dev`). Agent socket: `$XDG_RUNTIME_DIR/aegis/agent.sock`. See [CLI.md](./CLI.md).

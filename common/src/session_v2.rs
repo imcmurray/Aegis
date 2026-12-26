@@ -1605,10 +1605,10 @@ fn unwrap_root_for_session(
     passphrase: &str,
     envelope: &MasterEnvelopeV2,
 ) -> Result<RootSecret, VaultError> {
-    #[cfg(any(test, feature = "insecure-kdf"))]
+    #[cfg(any(test, feature = "legacy-kdf-open"))]
     {
         if envelope.kdf.memory_kib < crate::crypto::V2_MIN_MEMORY_KIB {
-            return crate::crypto::envelope_v2::unwrap_root_v2_unit_test(passphrase, envelope)
+            return crate::crypto::envelope_v2::unwrap_root_v2_below_floor(passphrase, envelope)
                 .map_err(Into::into);
         }
     }
@@ -1620,7 +1620,7 @@ fn wrap_root_v2_with_checked(
     vault_id: [u8; 16],
     kdf: Argon2ParamsV2,
 ) -> Result<(MasterEnvelopeV2, RootSecret), VaultError> {
-    #[cfg(any(test, feature = "insecure-kdf"))]
+    #[cfg(test)]
     {
         if kdf.memory_kib < crate::crypto::V2_MIN_MEMORY_KIB {
             let root = RootSecret::random();

@@ -68,6 +68,8 @@ Never on argv, in the environment, or in the process title.
 
 Import honors D18: backup passphrase ≠ new live-vault passphrase (`--backup-passphrase-file` and `--new-passphrase-file`).
 
+`aegis change-passphrase` reads the current passphrase from `--passphrase-file` and the new one from `--new-passphrase-file`, or prompts on a tty (the new one twice). The file rules above apply to both; if both are `-`, the first stdin line is the current passphrase and the second is the new one. It needs an unlocked agent (`aegis unlock` first).
+
 ## JSON / CBOR contract
 
 `--json` and `aegis rpc` use the same serde tags as `common/src/messages.rs`:
@@ -89,6 +91,7 @@ Agent socket: length-prefixed CBOR (`u32` little-endian length, then `VaultReque
 
 ```
 aegis status | create | unlock | lock
+aegis change-passphrase [--passphrase-file <current>] [--new-passphrase-file <new>]
 aegis agent [--foreground] [--lock-after <secs>]
 aegis agent status | stop
 aegis search [query]
@@ -127,13 +130,17 @@ Clipboard is wiped after **30 seconds** (`CLIPBOARD_CLEAR_SECONDS`) unless `--no
 
 ## KDF
 
-Default `create` is production Argon2id (64 MiB, t=3). Tests/smoke:
+Every build of the CLI creates vaults and backups with Argon2id at 64 MiB, t=3.
+
+An existing vault with a smaller KDF opens with a warning on stderr. Run `aegis unlock`, then `aegis change-passphrase`, to re-wrap it. The new passphrase must differ from the current one.
+
+The change rewrites the live vault's envelope only. Separate copies of the vault files, and backups exported earlier, keep the KDF they were written with, so export a new backup afterwards.
+
+Smoke test:
 
 ```
-AEGIS_KDF=test cargo run -p aegis-cli -- --data-dir /tmp/aegis-smoke create
+cargo run -p aegis-cli -- --data-dir /tmp/aegis-smoke create
 ```
-
-`AEGIS_KDF=test` is for the native CLI / unit tests only. Browser WASM create still ignores it and uses `generate_v2()`.
 
 ## Logging
 
