@@ -10,8 +10,10 @@ Master passphrase → WrapKek → RootSecret (memory-only)
 
 - **Only an unlocked v2 session** that holds RootSecret can sign revisions.
 - A revision is accepted only if **both** Ed25519 and ML-DSA-65 verify over the D1 transcript **and** the wire keys match the authorized identity for this vault/epoch. Envelope-carried keys alone are not attribution.
-- After rotation, old-epoch revisions are rejected; a dual-signed transition record authorizes the new identity.
+- Only verified revisions are stored. A revision that is refused shows in the sync result.
+- After rotation, old-epoch revisions are not applied; a dual-signed transition record authorizes the new identity. Earlier-epoch revisions that verify through the transition chain may stay in local state but are not published.
 - File/wire magic is `AEGIS_SYNC_V2`. The Freenet contract app id `AEGIS_VAULT_SYNC_V2` is not file magic.
+- Counter and parent rule, per device and epoch: a counter at or below the accepted one is refused; the accepted counter + 1 must name the accepted revision as its parent; a higher counter is accepted with any parent. A gap is accepted because the shared state keeps only the newest revision per device.
 - Local coherent rollback detection is counter-monotonic per device+epoch. A fully consistent older snapshot can still look valid if no newer counter was retained — that limit is architectural, not a parser bug.
 
 ## Contract
@@ -28,6 +30,8 @@ Master passphrase → WrapKek → RootSecret (memory-only)
 3. `Get` contract for that instance id (miss = first device).
 4. `SyncWithRemote` again with remote bytes if any → merge.
 5. `Put` (first) or `Update(State)` (later) with new `contract_state`.
+
+A sync always merges the two vaults: entries and folders added on either device are kept, the newer edit of each wins, and a deletion of an entry or folder on either device wins. Only revisions that verify for this vault are stored. Refused revisions show in the result: the detail gives the count, and the action is `refused` when nothing was applied or published.
 
 ## Using two computers
 

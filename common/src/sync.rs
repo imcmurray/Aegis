@@ -184,6 +184,8 @@ pub enum SyncAction {
     Pulled,
     UpToDate,
     Merged,
+    /// Nothing was applied or published, and at least one revision was refused.
+    Refused,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -191,6 +193,45 @@ pub struct SyncReport {
     pub action: SyncAction,
     pub remote_revisions: u32,
     pub detail: String,
+    /// Revisions seen in this sync that were not accepted.
+    #[serde(default)]
+    pub refused: u32,
+}
+
+impl SyncReport {
+    /// Add `n` refused revisions and refresh `action` and `detail`. No-op for 0.
+    /// Calling it twice accumulates and must not duplicate the suffix.
+    pub(crate) fn add_refused(&mut self, n: u32) {
+        if n == 0 {
+            return;
+        }
+        // Drop the wording for the previous count before writing the new one.
+        let base = if self.refused == 0 {
+            self.detail.clone()
+        } else {
+            let old = refused_phrase(self.refused);
+            self.detail
+                .strip_suffix(&old)
+                .map(|s| s.strip_suffix("; ").unwrap_or(s).to_string())
+                .unwrap_or_else(|| self.detail.clone())
+        };
+        self.refused = self.refused.saturating_add(n);
+        let phrase = refused_phrase(self.refused);
+        if matches!(self.action, SyncAction::UpToDate | SyncAction::Refused) {
+            self.action = SyncAction::Refused;
+            self.detail = phrase;
+        } else {
+            self.detail = format!("{base}; {phrase}");
+        }
+    }
+}
+
+fn refused_phrase(n: u32) -> String {
+    if n == 1 {
+        "1 revision refused".into()
+    } else {
+        format!("{n} revisions refused")
+    }
 }
 
 /// Semantic score for picking among concurrent vault snapshots.
@@ -203,13 +244,17 @@ pub(crate) fn doc_rank(doc: &VaultDocument) -> (u64, usize, u64) {
 }
 
 /// Merge two vault documents field-wise (entries/folders by higher `updated_at`).
-/// Only bumps `meta.updated_at` when entries/folders/deleted actually change.
+/// A deletion on either side wins. `meta.updated_at` is the higher of the two,
+/// and at least now when entries/folders/deleted actually change.
 pub(crate) fn merge_docs(local: &VaultDocument, remote: &VaultDocument, keep_device_id: &str) -> VaultDocument {
     let mut out = local.clone();
     out.meta.device_id = keep_device_id.to_string();
-    let before_entries = out.entries.len();
-    let before_folders = out.folders.len();
-    let before_deleted = out.deleted.len();
+    out.meta.format_version = local.meta.format_version.max(remote.meta.format_version);
+    out.meta.created_at = match (local.meta.created_at, remote.meta.created_at) {
+        (0, other) | (other, 0) => other,
+        (a, b) => a.min(b),
+    };
+    out.meta.updated_at = local.meta.updated_at.max(remote.meta.updated_at);
 
     for (id, remote_e) in &remote.entries {
         match out.entries.get(id) {
@@ -236,22 +281,19 @@ pub(crate) fn merge_docs(local: &VaultDocument, remote: &VaultDocument, keep_dev
     // Union tombstones
     for (id, t) in &remote.deleted {
         out.deleted.entry(id.clone()).or_insert_with(|| t.clone());
-        // If tombstoned remotely, drop entry
-        if out.deleted.contains_key(id) {
-            out.entries.remove(id);
+    }
+    // Tombstones from either side apply to entries, folders and folder links.
+    let deleted = &out.deleted;
+    out.entries.retain(|id, _| !deleted.contains_key(id));
+    out.folders.retain(|id, _| !deleted.contains_key(id));
+    for e in out.entries.values_mut() {
+        if e.folder_id.as_ref().is_some_and(|f| deleted.contains_key(f)) {
+            e.folder_id = None;
         }
     }
 
-    let substantive = out.entries != local.entries
-        || out.folders != local.folders
-        || out.deleted != local.deleted
-        || out.entries.len() != before_entries
-        || out.folders.len() != before_folders
-        || out.deleted.len() != before_deleted;
-    if substantive {
-        out.meta.updated_at = unix_now()
-            .max(local.meta.updated_at)
-            .max(remote.meta.updated_at);
+    if data_differs(&out, local) {
+        out.meta.updated_at = out.meta.updated_at.max(unix_now());
     }
     out
 }
@@ -381,7 +423,10 @@ pub fn sync_vault(
             SyncAction::Pulled => "applied remote changes".into(),
             SyncAction::Merged => "merged local and remote".into(),
             SyncAction::Pushed => "published local vault".into(),
+            // Not produced by the match above; v1 does not count refusals.
+            SyncAction::Refused => "revisions refused".into(),
         },
+        refused: 0,
     })
 }
 

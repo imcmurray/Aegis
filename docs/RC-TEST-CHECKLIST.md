@@ -212,6 +212,8 @@ Then:
 - [ ] Additional revision increments counter
 - [ ] Sync after editing an entry works
 - [ ] Replay/stale revision is rejected
+- [ ] A device that missed several revisions catches up on its next sync
+- [ ] A refused revision shows in the sync result
 - [ ] Old-epoch revision is rejected after rotation
 - [ ] Local state survives browser reload
 - [ ] No v1 fallback occurs

@@ -82,3 +82,7 @@ mod delegate_link_tests;
 #[cfg(test)]
 #[path = "../tests/remote_changes.rs"]
 mod remote_changes_tests;
+
+#[cfg(test)]
+#[path = "../tests/sync_catch_up.rs"]
+mod sync_catch_up_tests;

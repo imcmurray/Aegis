@@ -926,6 +926,7 @@ impl VaultSession {
             crate::sync::SyncAction::Pulled => "pulled",
             crate::sync::SyncAction::UpToDate => "up_to_date",
             crate::sync::SyncAction::Merged => "merged",
+            crate::sync::SyncAction::Refused => "refused",
         };
         let (owner_verifying_key, sync_params) = if include_owner_vk {
             let vk = crate::sync::owner_vk_bytes(&self.keys);
