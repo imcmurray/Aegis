@@ -97,16 +97,16 @@ export function createClipboardWiper(deps: ClipboardWipeDeps): ClipboardWiper {
   function enterPending(): void {
     pending = true;
     // Capture phase: handlers that stop propagation do not hide the event.
-    deps.events.addEventListener("click", onInteraction, true);
-    deps.events.addEventListener("keydown", onInteraction, true);
+    deps.events.addEventListener("click", onInteraction, { capture: true });
+    deps.events.addEventListener("keydown", onInteraction, { capture: true });
     deps.onPending(true);
   }
 
   function leavePending(): void {
     if (!pending) return;
     pending = false;
-    deps.events.removeEventListener("click", onInteraction, true);
-    deps.events.removeEventListener("keydown", onInteraction, true);
+    deps.events.removeEventListener("click", onInteraction, { capture: true });
+    deps.events.removeEventListener("keydown", onInteraction, { capture: true });
     deps.onPending(false);
   }
 
