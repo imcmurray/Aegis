@@ -9,6 +9,7 @@
 - Only revisions that verify for this vault are stored, and the published state holds only revisions for the current sync identity.
 - A refused revision shows in the sync result: the action is `"refused"` when nothing else happened, and the detail gives the count.
 - Wire formats, crypto suites and the pinned contracts are unchanged. The delegate WASM hash changes.
+- The web UI clears a copied secret from the clipboard after 30 seconds also when the browser does not allow reading the clipboard. If the browser does not allow the write either, a notice is shown and the clipboard is cleared on the next click or key press.
 
 ### Changed
 

@@ -1,5 +1,6 @@
 import qrcode from "qrcode-generator";
 import { decodeLinkDropState } from "./cbor";
+import { CLIPBOARD_PENDING_NOTICE, createClipboardWiper } from "./clipboardWipe";
 import { freenetShellDownload, inFreenetWebContainer } from "./freenetBridge";
 import { createVaultClient, type UpgradeSource, type VaultClient } from "./client";
 import { getLinkDropState, publishLinkDropState } from "./linkDrop";
@@ -55,9 +56,6 @@ let modeLabel = "…";
 let peerProbe: PeerProbe | null = null;
 let idleTimer: ReturnType<typeof setTimeout> | null = null;
 let lastActivity = Date.now();
-let clipboardClearTimer: ReturnType<typeof setTimeout> | null = null;
-/** Last value we wrote to the clipboard (only clear if still matches). */
-let lastCopiedSecret: string | null = null;
 /** Set when vault was unlocked via recovery key — nudge user to set a new passphrase. */
 let unlockedViaRecovery = false;
 let vaultFormat: string | null = null;
@@ -156,6 +154,7 @@ function setError(container: HTMLElement, msg: string | null) {
 
 /** Legacy copy path when Clipboard API is unavailable or blocked. */
 function copyViaTextarea(value: string): boolean {
+  const previous = document.activeElement as HTMLElement | null;
   const ta = document.createElement("textarea");
   ta.value = value;
   ta.setAttribute("readonly", "");
@@ -173,12 +172,33 @@ function copyViaTextarea(value: string): boolean {
     ok = false;
   }
   document.body.removeChild(ta);
+  if (previous?.isConnected) previous.focus?.({ preventScroll: true });
   return ok;
 }
 
+/** Show or remove the notice for a clipboard clear that is still waiting. */
+function showClipboardNotice(pending: boolean): void {
+  document.querySelector(".clipboard-notice")?.remove();
+  if (!pending) return;
+  // On <body>, so that render() emptying #app leaves it in place.
+  document.body.append(
+    el("div", { class: "clipboard-notice", role: "status", text: CLIPBOARD_PENDING_NOTICE }),
+  );
+}
+
+const clipboardWiper = createClipboardWiper({
+  clipboard: () => navigator.clipboard,
+  legacyCopy: copyViaTextarea,
+  events: window,
+  onPending: showClipboardNotice,
+  delayMs: CLIPBOARD_CLEAR_SECONDS * 1000,
+});
+
 /**
  * Copy a secret. Feedback is shown on `feedbackEl` (near the Copy control).
- * Clipboard is cleared silently after CLIPBOARD_CLEAR_SECONDS when possible.
+ * After CLIPBOARD_CLEAR_SECONDS the clipboard is cleared if it still holds the
+ * value, or without comparing if it cannot be read. If it cannot be written
+ * either, a notice is shown until a click or key press clears it.
  */
 async function copySecret(
   value: string,
@@ -204,43 +224,11 @@ async function copySecret(
     return;
   }
 
-  let ok = false;
-  try {
-    if (navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(value);
-      ok = true;
-    }
-  } catch {
-    ok = false;
-  }
-  if (!ok) {
-    ok = copyViaTextarea(value);
-  }
-  if (!ok) {
+  if (!(await clipboardWiper.copy(value))) {
     flash("Copy failed", false);
     return;
   }
-
-  lastCopiedSecret = value;
   flash("Copied");
-
-  if (clipboardClearTimer) clearTimeout(clipboardClearTimer);
-  clipboardClearTimer = setTimeout(() => {
-    void (async () => {
-      try {
-        if (navigator.clipboard?.readText && navigator.clipboard?.writeText) {
-          const current = await navigator.clipboard.readText();
-          if (lastCopiedSecret != null && current === lastCopiedSecret) {
-            await navigator.clipboard.writeText("");
-          }
-        }
-      } catch {
-        // ignore
-      }
-      lastCopiedSecret = null;
-      clipboardClearTimer = null;
-    })();
-  }, CLIPBOARD_CLEAR_SECONDS * 1000);
 }
 
 function showGeneratorPopover(
