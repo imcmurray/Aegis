@@ -103,7 +103,8 @@ pub enum VaultRequest {
     /// return state blob for the UI to Put on the VaultSync contract.
     SyncWithRemote {
         /// CBOR-encoded [`crate::sync_types::VaultSyncState`] from the network.
-        /// Empty = no remote yet (first publish).
+        /// Empty = no remote yet (first publish). Only the leading CBOR item
+        /// is read; bytes after it are ignored.
         #[serde(default, with = "serde_bytes")]
         remote_state: Vec<u8>,
     },

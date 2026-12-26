@@ -68,11 +68,14 @@ impl StoreSyncBuffer {
     }
 
     /// Merge remote contract state (CBOR `VaultSyncState`) into this buffer.
+    /// Only the leading CBOR item is read; it must fit in
+    /// [`crate::sync_types::MAX_SYNC_STATE`], and bytes after it are ignored.
     pub fn merge_remote_cbor(&mut self, bytes: &[u8]) -> Result<(), String> {
         if bytes.is_empty() {
             return Ok(());
         }
-        let remote: VaultSyncState = crate::sync_types::decode_cbor(bytes)?;
+        let remote: VaultSyncState =
+            crate::sync_types::decode_leading_item(bytes).map_err(|e| e.to_string())?;
         self.state.merge(&remote);
         Ok(())
     }
@@ -455,6 +458,37 @@ mod tests {
             *self.state.lock().unwrap() = state.clone();
             Ok(())
         }
+    }
+
+    #[test]
+    fn merge_remote_reads_only_the_leading_item() {
+        use crate::sync_types::{encode_cbor, MAX_SYNC_STATE};
+
+        let state = encode_cbor(&VaultSyncState {
+            revisions: vec![EncryptedRevision {
+                version_vector: VersionVector::new(),
+                device_id: "device-a".into(),
+                signature: vec![0; 64],
+                ciphertext: vec![1, 2, 3],
+                content_hash: [7; 32],
+            }],
+        })
+        .unwrap();
+        let merged = |bytes: &[u8]| {
+            let mut buf = StoreSyncBuffer::load(&MemoryStore::default()).unwrap();
+            buf.merge_remote_cbor(bytes).map(|()| buf.encode_cbor().unwrap())
+        };
+
+        let mut padded = state.clone();
+        padded.resize(MAX_SYNC_STATE + 1, 0xff);
+        assert_eq!(merged(&padded).unwrap(), merged(&state).unwrap());
+        assert!(merged(&[]).is_ok());
+
+        // A byte string declared longer than the limit, under an ignored key.
+        let mut large = vec![0xa1, 0x61, b'x', 0x5a];
+        large.extend_from_slice(&(MAX_SYNC_STATE as u32).to_be_bytes());
+        large.resize(MAX_SYNC_STATE + 16, 0);
+        assert!(merged(&large).is_err());
     }
 
     #[test]

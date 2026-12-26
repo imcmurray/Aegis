@@ -14,6 +14,7 @@
 
 import { blake3 } from "@noble/hashes/blake3";
 import { bytesToHex } from "@noble/hashes/utils";
+import { leadingCborItem } from "./leadingCborItem";
 
 export type FreenetContractApi = {
   put: (req: unknown) => Promise<unknown>;
@@ -144,15 +145,16 @@ export async function getRemoteVaultSyncStateFound(
     ) => unknown;
   };
   const key = new ContractKey(instance, art.codeHash);
+  let st: number[] | Uint8Array | undefined;
   try {
     const resp = await api.get(new GetRequest(key, false, false, false));
-    const st = resp.state;
-    if (!st || (Array.isArray(st) && st.length === 0)) return { state: new Uint8Array(0), found: true };
-    return { state: st instanceof Uint8Array ? st : new Uint8Array(st), found: true };
+    st = resp.state;
   } catch (e) {
     console.log("[aegis/vault-sync] get miss/empty:", e);
     return { state: new Uint8Array(0), found: false };
   }
+  // Outside the try: an unreadable state is an error, not a missing contract.
+  return { state: leadingCborItem(st ?? []), found: true };
 }
 
 /**

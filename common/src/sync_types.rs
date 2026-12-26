@@ -4,6 +4,7 @@
 //! must stay aligned with the vault-sync contract.
 
 use crate::crdt::VersionVector;
+use crate::crypto::CryptoError;
 use serde::{Deserialize, Serialize};
 
 /// Contract parameters — public verifying key of the vault owner.
@@ -96,6 +97,20 @@ pub fn encode_cbor<T: Serialize>(value: &T) -> Result<Vec<u8>, String> {
 
 pub fn decode_cbor<T: for<'de> Deserialize<'de>>(bytes: &[u8]) -> Result<T, String> {
     ciborium::from_reader(bytes).map_err(|e| e.to_string())
+}
+
+/// Largest CBOR item accepted as sync state.
+pub const MAX_SYNC_STATE: usize = crate::crypto::backup::MAX_BACKUP_FILE;
+
+/// Decode the leading CBOR item of `bytes`. The item must fit in
+/// `MAX_SYNC_STATE`; bytes after it are ignored.
+pub fn decode_leading_item<T: for<'de> Deserialize<'de>>(bytes: &[u8]) -> Result<T, CryptoError> {
+    let view = &bytes[..bytes.len().min(MAX_SYNC_STATE)];
+    ciborium::from_reader(view).map_err(|e| match e {
+        // The item runs past the limit.
+        ciborium::de::Error::Io(_) if bytes.len() > MAX_SYNC_STATE => CryptoError::ResourceLimit,
+        e => CryptoError::Serde(e.to_string()),
+    })
 }
 
 #[cfg(test)]
