@@ -152,12 +152,14 @@ impl Drop for Proc {
     }
 }
 
-fn free_port(ip: &str) -> u16 {
-    TcpListener::bind(format!("{ip}:0"))
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
+/// The port in a printed UI URL line.
+fn port_in(line: &str) -> u16 {
+    line.split("devUrl=http://")
+        .nth(1)
+        .and_then(|rest| rest.split('#').next())
+        .and_then(|server| server.rsplit(':').next())
+        .and_then(|p| p.parse().ok())
+        .unwrap_or_else(|| panic!("no port in {line}"))
 }
 
 struct Server {
@@ -168,44 +170,29 @@ struct Server {
     tmp: TempDir,
 }
 
-/// Start on `bind_ip` with a free port and connect through `connect_ip`.
+/// Start on `bind_ip` and connect through `connect_ip`. The server picks the
+/// port, so tests that run at the same time never share one. It prints its URL
+/// after it has bound the port.
 fn start_on(bind_ip: &str, connect_ip: &str, args: &[&str], env: &[(&str, &str)]) -> Server {
     let tmp = TempDir::new();
     let data = tmp.0.join("data");
-    for _ in 0..5 {
-        let port = free_port(bind_ip);
-        let bind = format!("{bind_ip}:{port}");
-        let port_s = port.to_string();
-        let mut vars = vec![("AEGIS_DEV_DATA", data.to_str().unwrap())];
-        if bind_ip == "127.0.0.1" {
-            vars.push(("AEGIS_DEV_PORT", port_s.as_str()));
-        } else {
-            vars.push(("AEGIS_DEV_ADDR", bind.as_str()));
-        }
-        vars.extend_from_slice(env);
-        let mut proc = Proc::spawn(&tmp.0, args, &vars);
-        let addr: SocketAddr = format!("{connect_ip}:{port}").parse().unwrap();
-        let deadline = Instant::now() + WAIT;
-        loop {
-            if proc.child.try_wait().unwrap().is_some() {
-                proc.join_output();
-                let err = text(&proc.stderr);
-                assert!(err.contains("already in use"), "server exited: {err}");
-                break;
-            }
-            if TcpStream::connect_timeout(&addr, Duration::from_millis(500)).is_ok() {
-                return Server {
-                    proc,
-                    addr,
-                    port,
-                    tmp,
-                };
-            }
-            assert!(Instant::now() < deadline, "server not ready");
-            thread::sleep(Duration::from_millis(10));
-        }
+    let bind = format!("{bind_ip}:0");
+    let mut vars = vec![("AEGIS_DEV_DATA", data.to_str().unwrap())];
+    if bind_ip == "127.0.0.1" {
+        vars.push(("AEGIS_DEV_PORT", "0"));
+    } else {
+        vars.push(("AEGIS_DEV_ADDR", bind.as_str()));
     }
-    panic!("no free port");
+    vars.extend_from_slice(env);
+    let proc = Proc::spawn(&tmp.0, args, &vars);
+    let port = port_in(&proc.url_line());
+    let addr: SocketAddr = format!("{connect_ip}:{port}").parse().unwrap();
+    Server {
+        proc,
+        addr,
+        port,
+        tmp,
+    }
 }
 
 fn start() -> Server {
@@ -611,13 +598,7 @@ fn port_zero_uses_the_bound_port() {
             ("AEGIS_DEV_DATA", data.to_str().unwrap()),
         ],
     );
-    let line = proc.url_line();
-    let port: u16 = line
-        .split("devUrl=http://127.0.0.1:")
-        .nth(1)
-        .and_then(|rest| rest.split('#').next())
-        .and_then(|p| p.parse().ok())
-        .unwrap_or_else(|| panic!("no port in {line}"));
+    let port = port_in(&proc.url_line());
     assert_ne!(port, 0);
     let addr: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
     let host = format!("localhost:{port}");
