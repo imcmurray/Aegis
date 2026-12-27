@@ -186,9 +186,10 @@ node rejects anything else, so wasm-bindgen / js-sys must never reach them
   and js-sys time. Used only by `aegis-browser-wasm`. The two features are
   mutually exclusive on wasm32-unknown-unknown (`compile_error!`).
 - `.cargo/config.toml` defaults wasm32 to `getrandom_backend="custom"`. The
-  browser build overrides it with
-  `RUSTFLAGS='--cfg getrandom_backend="wasm_js"'` (set per command, see
-  `scripts/build-wasm.sh`).
+  browser build overrides it; for a manual build use
+  `RUSTFLAGS='--cfg getrandom_backend="wasm_js"'`. `scripts/build-wasm.sh` sets
+  the backend per command with `CARGO_ENCODED_RUSTFLAGS`, together with the
+  path mapping.
 - Check built artifacts (exit 0 = ok, 1 = violation, 2 = bad input):
 
   ```bash

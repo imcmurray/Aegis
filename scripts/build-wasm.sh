@@ -1,20 +1,82 @@
 #!/usr/bin/env bash
 # Build Freenet WASM artifacts and stage them for the UI (public/).
 set -euo pipefail
-ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+ROOT_GIVEN="$(cd "$(dirname "$0")/.." && pwd)"
+# The physical path: that is the one cargo sees.
+ROOT="$(cd "$ROOT_GIVEN" && pwd -P)"
 cd "$ROOT"
 
+die() {
+  echo "error: $*" >&2
+  exit 1
+}
+
+# Local folders are mapped to fixed paths, so the WASM bytes do not depend on them.
+[ -n "${HOME:-}" ] || die "HOME is not set"
+RUSTC_BIN="${RUSTC:-rustc}"
+SYSROOT="$("$RUSTC_BIN" --print sysroot)" || die "'$RUSTC_BIN --print sysroot' failed"
+[ -n "$SYSROOT" ] || die "'$RUSTC_BIN --print sysroot' printed nothing"
+RUSTC_VERSION="$("$RUSTC_BIN" -vV)" || die "'$RUSTC_BIN -vV' failed"
+COMMIT_HASH="$(printf '%s\n' "$RUSTC_VERSION" | sed -n 's/^commit-hash: //p')"
+[ -n "$COMMIT_HASH" ] || die "no commit-hash in '$RUSTC_BIN -vV'"
+
+CARGO_HOME_GIVEN="${CARGO_HOME:-${HOME%/}/.cargo}"
+case "$CARGO_HOME_GIVEN" in
+  /*) ;;
+  *) CARGO_HOME_GIVEN="$ROOT/$CARGO_HOME_GIVEN" ;;
+esac
+mkdir -p "$CARGO_HOME_GIVEN"
+CARGO_HOME="$(cd "$CARGO_HOME_GIVEN" && pwd -P)"
+export CARGO_HOME
+
+# /rustc/<commit-hash> is what the precompiled standard library already uses, so
+# builds with and without the rust-src component give the same bytes.
+RUST_SRC="$SYSROOT/lib/rustlib/src/rust"
+RUST_SRC_PHYSICAL="$RUST_SRC"
+if [ -d "$RUST_SRC" ]; then
+  RUST_SRC_PHYSICAL="$(cd "$RUST_SRC" && pwd -P)"
+fi
+
+remap() {
+  printf '%d\t--remap-path-prefix=%s=%s\n' "${#1}" "$1" "$2"
+}
+
+# rustc applies the last matching mapping. Sorting by length puts a folder
+# inside another one after it, so the most specific mapping wins.
+REMAPS=()
+while IFS= read -r flag; do
+  REMAPS+=("$flag")
+done < <(
+  {
+    remap "$CARGO_HOME" /aegis-build/cargo
+    remap "$ROOT" /aegis-build/src
+    remap "$RUST_SRC" "/rustc/$COMMIT_HASH"
+    if [ "$RUST_SRC_PHYSICAL" != "$RUST_SRC" ]; then
+      remap "$RUST_SRC_PHYSICAL" "/rustc/$COMMIT_HASH"
+    fi
+  } | sort -s -n -k1,1 | cut -f2-
+)
+
+# build_wasm <getrandom backend> <cargo args...>
+# CARGO_ENCODED_RUSTFLAGS replaces the rustflags in .cargo/config.toml, so the
+# --cfg is repeated here. It is set for this one command only.
+build_wasm() {
+  local backend="$1"
+  shift
+  local flags=(--cfg "getrandom_backend=\"$backend\"" "${REMAPS[@]}")
+  local IFS=$'\x1f'
+  CARGO_ENCODED_RUSTFLAGS="${flags[*]}" \
+    cargo build --release --target wasm32-unknown-unknown "$@"
+}
+
 echo "==> Building vault-sync contract…"
-cargo build --release --target wasm32-unknown-unknown \
-  -p aegis-vault-sync --features freenet-main-contract
+build_wasm custom -p aegis-vault-sync --features freenet-main-contract
 
 echo "==> Building link-drop contract…"
-cargo build --release --target wasm32-unknown-unknown \
-  -p aegis-link-drop --features freenet-main-contract
+build_wasm custom -p aegis-link-drop --features freenet-main-contract
 
 echo "==> Building vault-delegate…"
-cargo build --release --target wasm32-unknown-unknown \
-  -p aegis-vault-delegate --features freenet-main-delegate
+build_wasm custom -p aegis-vault-delegate --features freenet-main-delegate
 
 OUT="$ROOT/target/wasm32-unknown-unknown/release"
 
@@ -27,11 +89,17 @@ python3 "$ROOT/scripts/check-wasm-imports.py" \
   "$OUT/aegis_vault_delegate.wasm"
 
 echo "==> Building browser vault WASM (no Freenet)…"
-# RUSTFLAGS is scoped to this one command: it replaces .cargo/config.toml's
-# Freenet `custom` getrandom backend with the browser `wasm_js` one.
-RUSTFLAGS='--cfg getrandom_backend="wasm_js"' \
-  cargo build --release --target wasm32-unknown-unknown \
-  -p aegis-browser-wasm
+build_wasm wasm_js -p aegis-browser-wasm
+
+echo "==> Checking WASM files for local folders…"
+python3 "$ROOT/scripts/check-wasm-paths.py" \
+  --forbid "$CARGO_HOME_GIVEN" --forbid "$CARGO_HOME" \
+  --forbid "$ROOT_GIVEN" --forbid "$ROOT" \
+  --forbid "$HOME" \
+  "$OUT/aegis_vault_sync.wasm" \
+  "$OUT/aegis_link_drop.wasm" \
+  "$OUT/aegis_vault_delegate.wasm" \
+  "$OUT/aegis_browser_wasm.wasm"
 
 UI_PUBLIC="$ROOT/ui/public"
 mkdir -p "$UI_PUBLIC" "$UI_PUBLIC/browser-wasm"

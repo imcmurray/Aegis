@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- `scripts/build-wasm.sh` maps the cargo home, the repository and the Rust source folder to fixed paths, and stops before staging if a built WASM file still contains a local folder. The WASM bytes no longer depend on the builder's folders.
+
 ## [2.1.0] - 2026-12-26
 
 Crypto suites, wire formats and the CLI protocol (`1`) are unchanged.
