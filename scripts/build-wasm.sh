@@ -131,14 +131,15 @@ else
 fi
 
 # Write blake3 + base58 of WASM for Freenet registration / VaultSync instance ids.
+# The hash files record the path they are given, so it is relative to the repository.
 cargo run -q -p aegis-wasm-hash -- \
-  "$UI_PUBLIC/aegis_vault_delegate.wasm" \
+  ui/public/aegis_vault_delegate.wasm \
   > "$UI_PUBLIC/aegis_vault_delegate.hash.json"
 cargo run -q -p aegis-wasm-hash -- \
-  "$UI_PUBLIC/aegis_vault_sync.wasm" \
+  ui/public/aegis_vault_sync.wasm \
   > "$UI_PUBLIC/aegis_vault_sync.hash.json"
 cargo run -q -p aegis-wasm-hash -- \
-  "$UI_PUBLIC/aegis_link_drop.wasm" \
+  ui/public/aegis_link_drop.wasm \
   > "$UI_PUBLIC/aegis_link_drop.hash.json"
 
 # Delegate history manifest (D20): older delegates the UI may find a vault in.

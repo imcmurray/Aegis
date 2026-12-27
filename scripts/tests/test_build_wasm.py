@@ -430,7 +430,7 @@ class StagingTest(ScriptCase):
             self.assertEqual((public / f"{name}.wasm").read_bytes(), pinned.read_bytes())
         for name in ("aegis_vault_delegate", "aegis_vault_sync", "aegis_link_drop"):
             meta = json.loads((public / f"{name}.hash.json").read_text())
-            self.assertEqual(meta["path"], str(public / f"{name}.wasm"))
+            self.assertEqual(meta["path"], f"ui/public/{name}.wasm")
         self.assertEqual(
             (public / "aegis_vault_delegate.history.json").read_bytes(),
             (box.repo / "delegates/vault-delegate/history.json").read_bytes(),
