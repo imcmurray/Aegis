@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
-    "test:cbor": "npx tsx src/cbor.spec.ts && npx tsx src/delegateKeys.spec.ts && npx tsx src/recoveryCopy.spec.ts && npx tsx src/devToken.spec.ts && npx tsx src/vaultSync.spec.ts && npx tsx src/clipboardWipe.spec.ts"
+    "test:cbor": "npx tsx src/cbor.spec.ts && npx tsx src/delegateKeys.spec.ts && npx tsx src/recoveryCopy.spec.ts && npx tsx src/devToken.spec.ts && npx tsx src/vaultSync.spec.ts && npx tsx src/mockVault.spec.ts && npx tsx src/clipboardWipe.spec.ts"
   },
   "dependencies": {
     "@freenetorg/freenet-stdlib": "^0.4.0",

@@ -6,6 +6,7 @@
 
 - `scripts/build-wasm.sh` maps the cargo home, the repository and the Rust source folder to fixed paths, and stops before staging if a built WASM file still contains a local folder. The WASM bytes no longer depend on the builder's folders.
 - The vault-sync contract source reads state and parameters as exactly one CBOR item, with state up to 16 MiB (the client's limit), and keeps merged state within that limit. The source is ready and takes effect with the next contract release; the pinned contract is unchanged.
+- Memorable passphrases use the 2048-word BIP39 English list, picked without modulo bias, and have at least 5 words (at least 70 bits). The largest count stays 12.
 
 ## [2.1.0] - 2026-12-26
 
