@@ -224,11 +224,14 @@ function mockImportPreview(
 
 function generatePassword(policy: GeneratorPolicy): string {
   if (policy.memorable) {
+    // The mock backend is for UI development only. This list is deliberately small,
+    // and its passphrases are not for real use.
     const words = ["alpha", "bravo", "coral", "delta", "ember", "flint", "grove", "harbor"];
     const parts: string[] = [];
     for (let i = 0; i < Math.max(3, policy.word_count); i++) {
-      const w = words[Math.floor(Math.random() * words.length)];
-      parts.push(`${w}${Math.floor(Math.random() * 10)}`);
+      const buf = new Uint32Array(2);
+      crypto.getRandomValues(buf);
+      parts.push(`${words[buf[0]! % words.length]}${buf[1]! % 10}`);
     }
     return parts.join("-");
   }

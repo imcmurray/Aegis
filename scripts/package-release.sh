@@ -25,13 +25,9 @@ echo "==> 3/4 Stage artifacts"
 cp -f "$ROOT/ui/public/aegis_vault_delegate.wasm" "$OUT/wasm/"
 cp -f "$ROOT/ui/public/aegis_vault_sync.wasm" "$OUT/wasm/"
 cp -f "$ROOT/ui/public/aegis_vault_delegate.hash.json" "$OUT/wasm/"
-cargo run -q -p aegis-wasm-hash -- \
-  "$OUT/wasm/aegis_vault_sync.wasm" \
-  > "$OUT/wasm/aegis_vault_sync.hash.json"
+cp -f "$ROOT/ui/public/aegis_vault_sync.hash.json" "$OUT/wasm/"
 cp -f "$ROOT/ui/public/aegis_link_drop.wasm" "$OUT/wasm/"
-cargo run -q -p aegis-wasm-hash -- \
-  "$OUT/wasm/aegis_link_drop.wasm" \
-  > "$OUT/wasm/aegis_link_drop.hash.json"
+cp -f "$ROOT/ui/public/aegis_link_drop.hash.json" "$OUT/wasm/"
 
 # Vite already copies public/ into dist/; ensure browser-wasm + freenet wasm present
 cp -a "$ROOT/ui/dist/." "$OUT/ui/"

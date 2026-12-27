@@ -11,6 +11,7 @@ use ed25519_dalek::{SigningKey, VerifyingKey};
 use hkdf::Hkdf;
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
+use std::sync::LazyLock;
 use thiserror::Error;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
@@ -488,17 +489,17 @@ const LOWER: &[u8] = b"abcdefghijkmnopqrstuvwxyz"; // no l
 const DIGITS: &[u8] = b"23456789"; // no 0/1
 const SYMBOLS: &[u8] = b"!@#$%^&*()-_=+[]{}?,.";
 
-const WORDS: &[&str] = &[
-    "alpha", "bravo", "coral", "delta", "ember", "flint", "grove", "harbor", "ivory", "jade",
-    "kite", "lunar", "maple", "nova", "orbit", "prism", "quartz", "ridge", "solar", "tide",
-    "umbra", "vapor", "willow", "xenon", "yellow", "zephyr", "anchor", "beacon", "cinder",
-    "drift", "echo", "frost", "glimmer", "haven", "indigo", "jasper",
-];
+/// BIP39 English word list (origin and licence: common/wordlists/README.md).
+static WORDS: LazyLock<Vec<&'static str>> =
+    LazyLock::new(|| include_str!("../../wordlists/bip39-english.txt").lines().collect());
+
+const MEMORABLE_MIN_WORDS: u32 = 5;
+const MEMORABLE_MAX_WORDS: u32 = 12;
 
 /// Generate a password or memorable passphrase. Uses OsRng.
 pub fn generate_password(policy: &GeneratorPolicy) -> Result<String, CryptoError> {
     if policy.memorable {
-        return Ok(generate_memorable(policy.word_count.max(3)));
+        return Ok(generate_memorable(policy.word_count));
     }
 
     let mut charset = Vec::new();
@@ -559,12 +560,30 @@ fn pick(set: &[u8]) -> u8 {
     set[(random_u32() as usize) % set.len()]
 }
 
+/// Uniform value in `0..n`. `n` must not be zero.
+fn random_below(n: u32) -> u32 {
+    random_below_from(n, random_u32)
+}
+
+/// Rejection sampling over `next`, so every value in `0..n` is equally likely.
+fn random_below_from(n: u32, mut next: impl FnMut() -> u32) -> u32 {
+    debug_assert!(n > 0);
+    let range = 1u64 << 32;
+    let limit = range - (range % u64::from(n));
+    loop {
+        let value = next();
+        if u64::from(value) < limit {
+            return value % n;
+        }
+    }
+}
+
 fn generate_memorable(word_count: u32) -> String {
-    let n = word_count.clamp(3, 12) as usize;
+    let n = word_count.clamp(MEMORABLE_MIN_WORDS, MEMORABLE_MAX_WORDS) as usize;
     let mut parts = Vec::with_capacity(n);
     for _ in 0..n {
-        let w = WORDS[(random_u32() as usize) % WORDS.len()];
-        let digit = (random_u32() % 10) as u8;
+        let w = WORDS[random_below(WORDS.len() as u32) as usize];
+        let digit = random_below(10);
         parts.push(format!("{w}{digit}"));
     }
     parts.join("-")
@@ -632,11 +651,98 @@ mod tests {
     fn memorable_has_hyphens() {
         let p = GeneratorPolicy {
             memorable: true,
-            word_count: 4,
+            word_count: 6,
             ..Default::default()
         };
         let pw = generate_password(&p).unwrap();
-        assert_eq!(pw.matches('-').count(), 3);
+        assert_eq!(pw.matches('-').count(), 5);
+    }
+
+    fn memorable(word_count: u32) -> String {
+        let p = GeneratorPolicy {
+            memorable: true,
+            word_count,
+            ..Default::default()
+        };
+        generate_password(&p).unwrap()
+    }
+
+    #[test]
+    fn word_list_has_2048_distinct_lowercase_words() {
+        assert_eq!(WORDS.len(), 2048);
+        let distinct: std::collections::HashSet<_> = WORDS.iter().collect();
+        assert_eq!(distinct.len(), WORDS.len());
+        assert!(WORDS
+            .iter()
+            .all(|w| !w.is_empty() && w.bytes().all(|b| b.is_ascii_lowercase())));
+    }
+
+    #[test]
+    fn word_list_matches_recorded_digest() {
+        use sha2::Digest;
+        let text: String = WORDS.iter().map(|w| format!("{w}\n")).collect();
+        let digest = hex::encode(Sha256::digest(text.as_bytes()));
+        assert_eq!(
+            digest,
+            "2f5eed53a4727b4bf8880d8f3f199efc90e58503646d9ff8eff3a2ed3b24dbda"
+        );
+        assert!(include_str!("../../wordlists/README.md").contains(&digest));
+        assert_eq!(WORDS.first(), Some(&"abandon"));
+        assert_eq!(WORDS.last(), Some(&"zoo"));
+    }
+
+    #[test]
+    fn memorable_word_count_has_a_minimum_of_five() {
+        assert_eq!(memorable(3).split('-').count(), 5);
+    }
+
+    #[test]
+    fn memorable_word_count_is_kept_within_limits() {
+        for (asked, expected) in [
+            (0, 5),
+            (1, 5),
+            (4, 5),
+            (5, 5),
+            (8, 8),
+            (12, 12),
+            (13, 12),
+            (u32::MAX, 12),
+        ] {
+            assert_eq!(memorable(asked).split('-').count(), expected);
+        }
+    }
+
+    #[test]
+    fn shortest_memorable_passphrase_has_at_least_70_bits() {
+        let parts = memorable(0).split('-').count();
+        let bits = parts as f64 * ((WORDS.len() as f64).log2() + 10f64.log2());
+        assert!(bits >= 70.0, "{bits}");
+    }
+
+    #[test]
+    fn memorable_parts_are_a_list_word_and_one_digit() {
+        for _ in 0..20 {
+            for part in memorable(12).split('-') {
+                let (word, digit) = part.split_at(part.len() - 1);
+                assert!(WORDS.contains(&word), "{part}");
+                assert!(digit.bytes().all(|b| b.is_ascii_digit()), "{part}");
+            }
+        }
+    }
+
+    #[test]
+    fn random_below_redraws_values_past_the_limit() {
+        let run = |n, values: &[u32]| {
+            let mut draws = 0;
+            let out = random_below_from(n, || {
+                draws += 1;
+                values[draws - 1]
+            });
+            (out, draws)
+        };
+        assert_eq!(run(10, &[u32::MAX, 4_294_967_290, 7]), (7, 3));
+        assert_eq!(run(10, &[4_294_967_289]), (9, 1));
+        assert_eq!(run(2048, &[u32::MAX]), (2047, 1));
     }
 
     #[test]

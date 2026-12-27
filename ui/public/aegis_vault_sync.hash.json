@@ -1,5 +1,5 @@
 {
-  "path": "/home/ianm/Development/Aegis/ui/public/aegis_vault_sync.wasm",
+  "path": "ui/public/aegis_vault_sync.wasm",
   "size": 662065,
   "blake3_hex": "01b1585b42d08c95f1c5eac411d6e101284314a4eb3c8d7964308820e2bbde4e",
   "code_hash_b58": "7cFetG8bR6BLUcXxKDnuAVLkrTMvAWwLV7duz7vzRth",
