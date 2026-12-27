@@ -1,5 +1,10 @@
 [
   {
+    "version": "2.1.0",
+    "code_hash_b58": "AGTC5ZPscSGndGvPT2A9W9KoxCbDn1BAdxsFTYeTwTEK",
+    "capabilities": ["session_token", "export_for_upgrade"]
+  },
+  {
     "version": "2.0.2",
     "code_hash_b58": "e5UywvwwzwWHdPo2GpEDdZ1VQgRAxaXpb75rMXCSwBo",
     "capabilities": ["session_token", "export_for_upgrade"]

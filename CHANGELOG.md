@@ -2,11 +2,22 @@
 
 ## [Unreleased]
 
+## [2.1.1] - 2026-12-27
+
+**Replace memorable passphrases generated before 2.1.1.** Earlier versions picked from a list of 36 words, so those passphrases are much easier to guess than they look. This includes a vault passphrase that came from the generator. Updating the app does not change them: generate a new one and set it yourself.
+
+Crypto suites, wire formats and the CLI protocol (`1`) are unchanged.
+
+**Upgrading a Freenet vault:** the vault delegate moves to `7M6BWVAHgJf7tZcdfwEk3tBAFaSxSivuRsPkUGswxMiK`. Open Aegis on your node, choose **Upgrade your vault** and enter your passphrase. The previous delegate `AGTC…` is in the upgrade history and exports the vault with its identity, so the vault ID, entries and sync contract stay the same. The VaultSync (`7cFe…`) and link-drop (`7NMw…`) contracts are pinned and do not move.
+
+### Security
+
+- Memorable passphrases use the 2048-word BIP39 English list, picked without modulo bias, and have at least 5 words (at least 70 bits). The largest count stays 12.
+
 ### Changed
 
-- `scripts/build-wasm.sh` maps the cargo home, the repository and the Rust source folder to fixed paths, and stops before staging if a built WASM file still contains a local folder. The WASM bytes no longer depend on the builder's folders.
-- The vault-sync contract source reads state and parameters as exactly one CBOR item, with state up to 16 MiB (the client's limit), and keeps merged state within that limit. The source is ready and takes effect with the next contract release; the pinned contract is unchanged.
-- Memorable passphrases use the 2048-word BIP39 English list, picked without modulo bias, and have at least 5 words (at least 70 bits). The largest count stays 12.
+- `scripts/build-wasm.sh` maps the cargo home, the repository and the Rust source folder to fixed paths, and stops before staging if a built WASM file still contains a local folder. The WASM bytes no longer depend on the builder's folders, and the `.hash.json` files record paths relative to the repository.
+- The vault-sync contract source reads state and parameters as exactly one CBOR item, with state up to 16 MiB (the client's limit), and keeps merged state within that limit. This release still ships the earlier, pinned contract; the switch needs a vault migration (#16).
 
 ## [2.1.0] - 2026-12-26
 
