@@ -254,6 +254,8 @@ Checked for 2.1.0 with Freenet 1.0.0 on a private two-node network (one gateway,
 - [x] The page never sees the prompt's `request_id`
 - [x] The page can't answer the prompt itself
 
+Repeated for 2.1.1 in the same setup: a 2.1.0 vault upgrades with the same vault ID, entries and sync contract; a wrong passphrase is refused; a second web container opens the vault only after **Allow**.
+
 For a person, on the public network:
 
 - [ ] After publishing, open the web container on an everyday node and unlock or upgrade a test vault
