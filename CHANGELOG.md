@@ -5,6 +5,7 @@
 ### Changed
 
 - Sync also reads and updates the earlier vault-sync contract addresses listed in `contracts/vault-sync/history.json`, so devices on earlier and newer app versions see each other's edits after a contract change. The list is empty today.
+- Sync keeps the stored and published state within 16 MiB: this device's revision is kept, then the newest others that fit. A larger stored state is reduced at the next sync.
 
 ## [2.1.1] - 2026-12-27
 
