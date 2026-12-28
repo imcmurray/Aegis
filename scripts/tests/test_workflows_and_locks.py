@@ -504,7 +504,7 @@ class ShippedContractTest(unittest.TestCase):
     CONTRACTS = {
         "aegis_vault_sync": (
             "vault-sync",
-            "7cFetG8bR6BLUcXxKDnuAVLkrTMvAWwLV7duz7vzRth",
+            "qHZqM9Pi8BqhV2eV6BBu4gyR2BWVEApFBbNCGcUqGZi",
         ),
         "aegis_link_drop": (
             "link-drop",

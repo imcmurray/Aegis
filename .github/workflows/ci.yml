@@ -110,7 +110,7 @@ jobs:
           # The sync contract's code hash is part of every user's contract address
           # (contracts/vault-sync/pinned/README.md). The UI must ship the pinned binary.
           cmp ui/public/aegis_vault_sync.wasm contracts/vault-sync/pinned/aegis_vault_sync.wasm
-          grep -q '"code_hash_b58": "7cFetG8bR6BLUcXxKDnuAVLkrTMvAWwLV7duz7vzRth"' ui/public/aegis_vault_sync.hash.json
+          grep -q '"code_hash_b58": "qHZqM9Pi8BqhV2eV6BBu4gyR2BWVEApFBbNCGcUqGZi"' ui/public/aegis_vault_sync.hash.json
           cmp ui/public/aegis_link_drop.wasm contracts/link-drop/pinned/aegis_link_drop.wasm
           grep -q '"code_hash_b58": "7NMwr14MSTivJ4e968vCXed5BZA2iKpqnXheaMoy36d1"' ui/public/aegis_link_drop.hash.json
 
