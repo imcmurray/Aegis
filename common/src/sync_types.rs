@@ -102,15 +102,38 @@ pub fn decode_cbor<T: for<'de> Deserialize<'de>>(bytes: &[u8]) -> Result<T, Stri
 /// Largest CBOR item accepted as sync state.
 pub const MAX_SYNC_STATE: usize = crate::crypto::backup::MAX_BACKUP_FILE;
 
+/// Walk `ranked` in order and keep each item whose encoding fits in what
+/// remains of `MAX_SYNC_STATE` after `used` bytes.
+pub fn keep_fitting<T: Serialize>(ranked: Vec<T>, mut used: usize) -> Result<Vec<T>, String> {
+    let mut kept = Vec::new();
+    for item in ranked {
+        let len = encode_cbor(&item)?.len();
+        if len <= MAX_SYNC_STATE.saturating_sub(used) {
+            used += len;
+            kept.push(item);
+        }
+    }
+    Ok(kept)
+}
+
+/// Decode the leading CBOR item of `bytes`. The item must fit in `max`; bytes
+/// after it are ignored.
+pub fn decode_leading_item_within<T: for<'de> Deserialize<'de>>(
+    bytes: &[u8],
+    max: usize,
+) -> Result<T, CryptoError> {
+    let view = &bytes[..bytes.len().min(max)];
+    ciborium::from_reader(view).map_err(|e| match e {
+        // The item runs past the limit.
+        ciborium::de::Error::Io(_) if bytes.len() > max => CryptoError::ResourceLimit,
+        e => CryptoError::Serde(e.to_string()),
+    })
+}
+
 /// Decode the leading CBOR item of `bytes`. The item must fit in
 /// `MAX_SYNC_STATE`; bytes after it are ignored.
 pub fn decode_leading_item<T: for<'de> Deserialize<'de>>(bytes: &[u8]) -> Result<T, CryptoError> {
-    let view = &bytes[..bytes.len().min(MAX_SYNC_STATE)];
-    ciborium::from_reader(view).map_err(|e| match e {
-        // The item runs past the limit.
-        ciborium::de::Error::Io(_) if bytes.len() > MAX_SYNC_STATE => CryptoError::ResourceLimit,
-        e => CryptoError::Serde(e.to_string()),
-    })
+    decode_leading_item_within(bytes, MAX_SYNC_STATE)
 }
 
 #[cfg(test)]

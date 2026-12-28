@@ -2,6 +2,22 @@
 
 ## [Unreleased]
 
+## [2.2.0] - 2026-12-28
+
+Crypto suites, wire formats and the CLI protocol (`1`) are unchanged.
+
+**Upgrading a Freenet vault:** the vault delegate moves to `HzDPCXZpeSsEJwz7nCrrMZcu5URzjsB5JSobfSLbfjCj`. Open Aegis on your node, choose **Upgrade your vault** and enter your passphrase. The previous delegate `7M6B…` is in the upgrade history and exports the vault with its identity, so the vault ID and entries stay the same.
+
+**The VaultSync contract changes** from `7cFe…` to `qHZq…`, so every vault gets a new sync address. There is nothing to do: Sync creates it, and also reads and updates the old address, so devices on 2.1.1 and 2.2.0 keep seeing each other's edits. Update your other devices when you can. The link-drop contract (`7NMw…`) does not move.
+
+**Going back to 2.1.1:** vaults still open and nothing is lost, but edits made on a device after going back reach your other devices only from its third edit on.
+
+### Changed
+
+- The new VaultSync contract reads state and parameters as exactly one CBOR item, with state up to 16 MiB, and keeps merged state within that limit (#16).
+- Sync also reads and updates the earlier vault-sync contract addresses listed in `contracts/vault-sync/history.json`, so devices on earlier and newer app versions see each other's edits after a contract change. It holds the 2.1.1 contract.
+- Sync keeps the stored and published state within 16 MiB: this device's revision is kept, then the newest others that fit. A larger stored state is reduced at the next sync.
+
 ## [2.1.1] - 2026-12-27
 
 **Replace memorable passphrases generated before 2.1.1.** Earlier versions picked from a list of 36 words, so those passphrases are much easier to guess than they look. This includes a vault passphrase that came from the generator. Updating the app does not change them: generate a new one and set it yourself.

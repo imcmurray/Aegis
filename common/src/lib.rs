@@ -88,5 +88,9 @@ mod remote_changes_tests;
 mod sync_catch_up_tests;
 
 #[cfg(test)]
+#[path = "../tests/sync_state_limit.rs"]
+mod sync_state_limit_tests;
+
+#[cfg(test)]
 #[path = "../tests/memorable_passphrase.rs"]
 mod memorable_passphrase_tests;

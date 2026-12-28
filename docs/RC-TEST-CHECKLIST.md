@@ -256,6 +256,8 @@ Checked for 2.1.0 with Freenet 1.0.0 on a private two-node network (one gateway,
 
 Repeated for 2.1.1 in the same setup: a 2.1.0 vault upgrades with the same vault ID, entries and sync contract; a wrong passphrase is refused; a second web container opens the vault only after **Allow**.
 
+For 2.2.0, two linked devices on their own nodes behind a gateway, with 2.1.1 and 2.2.0: edits reach the other device in both directions with one device updated and with both updated; the vault ID stays; a new vault syncs without the old contract. After taking the web container back to 2.1.1 the vaults open and lose nothing, but a device's edits reach the other one only from its third edit on.
+
 For a person, on the public network:
 
 - [ ] After publishing, open the web container on an everyday node and unlock or upgrade a test vault

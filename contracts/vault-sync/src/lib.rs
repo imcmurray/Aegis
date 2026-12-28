@@ -6,13 +6,15 @@
 
 #![allow(dead_code)]
 
+use aegis_common::crypto::CryptoError;
 use aegis_common::sync::revision_sign_bytes;
 use aegis_common::sync_types::{
-    decode_cbor, encode_cbor, EncryptedRevision, VaultSyncParams, VaultSyncState, MAX_SYNC_STATE,
+    decode_cbor, encode_cbor, keep_fitting, EncryptedRevision, VaultSyncParams, VaultSyncState,
+    MAX_SYNC_STATE,
 };
 use aegis_common::sync_v2::{
-    verify_revision_against_params, verify_transition_v2, EncryptedRevisionV2, VaultSyncParamsV2,
-    VaultSyncStateV2, APP_VAULT_SYNC_V2,
+    keep_within_limit_v2, verify_revision_against_params, verify_transition_v2,
+    EncryptedRevisionV2, VaultSyncParamsV2, VaultSyncStateV2, APP_VAULT_SYNC_V2,
 };
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 use freenet_stdlib::prelude::*;
@@ -114,20 +116,6 @@ fn check_state_size<T: Serialize>(state: &T) -> Result<(), ContractError> {
     Ok(())
 }
 
-/// Walk `ranked` in order and keep each item that fits in what remains of
-/// `MAX_SYNC_STATE` after `used` bytes.
-fn keep_fitting<T: Serialize>(ranked: Vec<T>, mut used: usize) -> Result<Vec<T>, ContractError> {
-    let mut kept = Vec::new();
-    for item in ranked {
-        let len = encode_cbor(&item).map_err(ContractError::Deser)?.len();
-        if len <= MAX_SYNC_STATE.saturating_sub(used) {
-            used += len;
-            kept.push(item);
-        }
-    }
-    Ok(kept)
-}
-
 /// Encode the state, keeping the highest-ranked revisions that fit in MAX_SYNC_STATE.
 fn dump_within_limit_v1(state: VaultSyncState) -> Result<Vec<u8>, ContractError> {
     let out = dump_state_v1(&state)?;
@@ -151,7 +139,7 @@ fn dump_within_limit_v1(state: VaultSyncState) -> Result<Vec<u8>, ContractError>
 
     let mut kept = VaultSyncState::default();
     let used = dump_state_v1(&kept)?.len();
-    kept.revisions = keep_fitting(ranked, used)?;
+    kept.revisions = keep_fitting(ranked, used).map_err(ContractError::Deser)?;
     let out = dump_state_v1(&kept)?;
     if out.len() > MAX_SYNC_STATE {
         return Err(ContractError::InvalidUpdate);
@@ -161,30 +149,12 @@ fn dump_within_limit_v1(state: VaultSyncState) -> Result<Vec<u8>, ContractError>
 
 /// Encode the state, keeping the highest-ranked revisions that fit in MAX_SYNC_STATE.
 fn dump_within_limit_v2(state: VaultSyncStateV2) -> Result<Vec<u8>, ContractError> {
-    let out = dump_state_v2(&state)?;
-    if out.len() <= MAX_SYNC_STATE {
-        return Ok(out);
-    }
-
-    let mut ranked = state.revisions;
-    ranked.sort_by(|a, b| {
-        (b.key_epoch, b.counter)
-            .cmp(&(a.key_epoch, a.counter))
-            .then_with(|| a.device_id.cmp(&b.device_id))
-    });
-
-    // Transitions are always kept; revisions share what remains.
-    let mut kept = VaultSyncStateV2 {
-        revisions: Vec::new(),
-        transitions: state.transitions,
-    };
-    let used = dump_state_v2(&kept)?.len();
-    kept.revisions = keep_fitting(ranked, used)?;
-    let out = dump_state_v2(&kept)?;
-    if out.len() > MAX_SYNC_STATE {
-        return Err(ContractError::InvalidUpdate);
-    }
-    Ok(out)
+    keep_within_limit_v2(state)
+        .map(|(_, out)| out)
+        .map_err(|e| match e {
+            CryptoError::Serde(m) => ContractError::Deser(m),
+            _ => ContractError::InvalidUpdate,
+        })
 }
 
 fn verify_revision_v1(
@@ -1209,6 +1179,74 @@ mod tests {
         let st: VaultSyncState = decode_cbor(&out).unwrap();
         assert_eq!(st.revisions.len(), 1);
         assert_eq!(st.revisions[0].ciphertext.len(), ok.ciphertext.len());
+    }
+
+    // What the client publishes, for revisions that together exceed the limit.
+    #[test]
+    fn v2_client_sync_above_limit_is_accepted() {
+        use aegis_common::sync_v2::{seal_doc_for_sync_v2, sync_vault_v2, StoreSyncBufferV2};
+        use aegis_common::types::{Entry, VaultDocument};
+        use aegis_common::vault::MemoryStore;
+
+        let v = V2::new();
+        let p = v.params();
+        let keys = derive_operational_keys(&RootSecret::from_bytes([3; 32]), &VAULT_ID).unwrap();
+        // A large shared entry and one small entry of the device's own.
+        let doc = |id: &str| {
+            let mut doc = VaultDocument::default();
+            for (name, notes) in [("shared", 6 * MIB), (id, 0)] {
+                let mut entry = Entry::new(name, name);
+                entry.created_at = 1;
+                entry.updated_at = 1000;
+                entry.notes = "n".repeat(notes);
+                doc.entries.insert(name.into(), entry);
+            }
+            doc
+        };
+        let others: Vec<_> = ["d2", "d3"]
+            .iter()
+            .map(|d| {
+                let ct = seal_doc_for_sync_v2(&keys, VAULT_ID, 1, &doc(d)).unwrap();
+                sign_revision_v2(&v.signer, VAULT_ID, 1, d, 1, [0; 32], ct).unwrap()
+            })
+            .collect();
+        let remote = v.state(others);
+        assert!(remote.len() <= MAX_SYNC_STATE);
+
+        let store = MemoryStore::default();
+        let mut buf =
+            StoreSyncBufferV2::load(&store, VAULT_ID, 1, &v.signer.identity()).unwrap();
+        assert_eq!(buf.merge_remote_cbor(&remote).unwrap(), 0);
+        let mut local = doc("d1");
+        let mut counter = buf.counter.counter;
+        let report = sync_vault_v2(
+            &keys,
+            VAULT_ID,
+            1,
+            "d1",
+            &mut local,
+            &mut buf.accepted,
+            &mut counter,
+            &mut buf.state,
+        )
+        .unwrap();
+        assert_eq!(report.refused, 0);
+        let own = buf
+            .state
+            .revisions
+            .iter()
+            .find(|r| r.device_id == "d1")
+            .expect("own revision")
+            .clone();
+
+        let out = buf.encode_for_contract().unwrap();
+        assert!(out.len() <= MAX_SYNC_STATE);
+        assert_valid(&p, &out);
+        for current in [Vec::new(), remote] {
+            let merged = update(&p, &current, vec![state_data(&out)]).unwrap();
+            assert!(merged.len() <= MAX_SYNC_STATE);
+            assert!(v.revs(&merged).contains(&own), "own revision");
+        }
     }
 
     // Behaviour 6: a v1 revision never enters a v2 instance.

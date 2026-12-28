@@ -17,6 +17,7 @@ use crate::crypto::transcript::{
 };
 use crate::crypto::{CryptoError, MAGIC_SYNC_V2};
 use crate::sync::{data_differs, merge_docs, SyncAction, SyncReport};
+use crate::sync_types::{decode_leading_item_within, keep_fitting, MAX_SYNC_STATE};
 use crate::types::{unix_now, VaultDocument};
 use crate::vault::{SecretStore, StoreOp, VaultError};
 use serde::{Deserialize, Serialize};
@@ -355,6 +356,20 @@ pub fn decode_cbor<T: for<'de> Deserialize<'de>>(bytes: &[u8]) -> Result<T, Stri
 /// raw CBOR without a prefix. Only the leading CBOR item is read; it must fit
 /// in [`crate::sync_types::MAX_SYNC_STATE`], and bytes after it are ignored.
 pub fn decode_state_v2(bytes: &[u8]) -> Result<VaultSyncStateV2, CryptoError> {
+    decode_state_within(bytes, MAX_SYNC_STATE)
+}
+
+/// Upper bound for reading the locally stored state record: room for
+/// MAX_REVISIONS revisions of MAX_CIPHERTEXT with their fields and transitions.
+pub const MAX_STORED_SYNC_STATE: usize = 72 * 1024 * 1024;
+
+/// Like [`decode_state_v2`], but for the locally stored record
+/// ([`MAX_STORED_SYNC_STATE`]).
+pub fn decode_stored_state_v2(bytes: &[u8]) -> Result<VaultSyncStateV2, CryptoError> {
+    decode_state_within(bytes, MAX_STORED_SYNC_STATE)
+}
+
+fn decode_state_within(bytes: &[u8], max: usize) -> Result<VaultSyncStateV2, CryptoError> {
     let cbor = if bytes.starts_with(MAGIC_SYNC_V2) {
         decode_sync_v2(bytes)?
     } else if looks_like_other_aegis_magic(bytes) {
@@ -362,7 +377,94 @@ pub fn decode_state_v2(bytes: &[u8]) -> Result<VaultSyncStateV2, CryptoError> {
     } else {
         bytes
     };
-    crate::sync_types::decode_leading_item(cbor)
+    decode_leading_item_within(cbor, max)
+}
+
+/// The size rule shared with the vault-sync contract. Returns the state and its
+/// encoding.
+///
+/// A state that encodes to at most `MAX_SYNC_STATE` is returned unchanged.
+/// Otherwise all transitions are kept, and revisions are ranked by
+/// `(key_epoch, counter)` descending, then `device_id` ascending, and kept in
+/// that order where they fit.
+pub fn keep_within_limit_v2(
+    state: VaultSyncStateV2,
+) -> Result<(VaultSyncStateV2, Vec<u8>), CryptoError> {
+    keep_within_limit_ranked(state, None)
+}
+
+/// [`keep_within_limit_v2`], with `own` ranked before all other revisions.
+fn keep_within_limit_ranked(
+    state: VaultSyncStateV2,
+    own: Option<&EncryptedRevisionV2>,
+) -> Result<(VaultSyncStateV2, Vec<u8>), CryptoError> {
+    let out = encode_cbor(&state).map_err(CryptoError::Serde)?;
+    if out.len() <= MAX_SYNC_STATE {
+        return Ok((state, out));
+    }
+
+    let mut ranked = state.revisions;
+    ranked.sort_by(|a, b| {
+        (own == Some(b))
+            .cmp(&(own == Some(a)))
+            .then_with(|| (b.key_epoch, b.counter).cmp(&(a.key_epoch, a.counter)))
+            .then_with(|| a.device_id.cmp(&b.device_id))
+    });
+
+    // Transitions are always kept; revisions share what remains.
+    let mut kept = VaultSyncStateV2 {
+        revisions: Vec::new(),
+        transitions: state.transitions,
+    };
+    let used = encode_cbor(&kept).map_err(CryptoError::Serde)?.len();
+    kept.revisions = keep_fitting(ranked, used).map_err(CryptoError::Serde)?;
+    let out = encode_cbor(&kept).map_err(CryptoError::Serde)?;
+    if out.len() > MAX_SYNC_STATE {
+        return Err(CryptoError::ResourceLimit);
+    }
+    Ok((kept, out))
+}
+
+fn above_limit(state: &VaultSyncStateV2) -> Result<bool, CryptoError> {
+    let len = encode_cbor(state).map_err(CryptoError::Serde)?.len();
+    Ok(len > MAX_SYNC_STATE)
+}
+
+/// Remove what must not be ranked: current-epoch revisions that did not verify
+/// (other than `own`) and any of a later epoch.
+fn drop_unverified(
+    state: &mut VaultSyncStateV2,
+    key_epoch: u32,
+    verified: &[&EncryptedRevisionV2],
+    own: Option<&EncryptedRevisionV2>,
+) {
+    state.revisions.retain(|r| {
+        r.key_epoch < key_epoch
+            || (r.key_epoch == key_epoch && (own == Some(r) || verified.iter().any(|v| *v == r)))
+    });
+}
+
+/// Apply the size rule to `state`. Returns how many earlier-epoch revisions it
+/// dropped that `accepted` does not cover, so their content was never merged.
+fn reduce_to_limit(
+    state: &mut VaultSyncStateV2,
+    own: Option<&EncryptedRevisionV2>,
+    key_epoch: u32,
+    accepted: &SyncAcceptedTableV2,
+) -> Result<u32, CryptoError> {
+    let (kept, _) = keep_within_limit_ranked(state.clone(), own)?;
+    let unmerged = state
+        .revisions
+        .iter()
+        .filter(|r| r.key_epoch < key_epoch && !kept.revisions.contains(r))
+        .filter(|r| {
+            accepted
+                .get(&r.device_id, r.key_epoch)
+                .map_or(true, |e| e.counter < r.counter)
+        })
+        .count();
+    *state = kept;
+    Ok(unmerged as u32)
 }
 
 fn looks_like_other_aegis_magic(bytes: &[u8]) -> bool {
@@ -741,13 +843,51 @@ pub fn sync_vault_v2(
         *counter = (*counter).max(rev.counter);
     }
 
-    let already = accepted_revs.iter().any(|rev| {
+    let holds_local = |rev: &EncryptedRevisionV2| {
         open_doc_from_sync_v2(keys, vault_id, key_epoch, &rev.ciphertext)
             .map(|d| !data_differs(&d, local_doc))
             .unwrap_or(false)
-    });
+    };
+    let already = accepted_revs.iter().any(|rev| holds_local(rev));
 
-    let published = if !already {
+    // Above the size limit, this device also needs a current revision of its
+    // own, or a kept one with the same content beside its own.
+    let publish = if !already {
+        true
+    } else if !above_limit(state)? {
+        false
+    } else {
+        let mut candidates = state.clone();
+        drop_unverified(&mut candidates, key_epoch, &verified, None);
+        match own.filter(|own| accepted_revs.contains(own) && holds_local(own)) {
+            None => true,
+            Some(own) => {
+                let mut plain = candidates.clone();
+                let dropped = reduce_to_limit(&mut plain, None, key_epoch, accepted)?;
+                if plain.revisions.contains(own) {
+                    *state = plain;
+                    refused = refused.saturating_add(dropped);
+                    false
+                } else if plain
+                    .revisions
+                    .iter()
+                    .any(|kept| accepted_revs.iter().any(|r| *r == kept) && holds_local(kept))
+                {
+                    // Keep our revision at its counter: raising it here would
+                    // make devices with equal content outbid each other forever.
+                    let dropped =
+                        reduce_to_limit(&mut candidates, Some(own), key_epoch, accepted)?;
+                    *state = candidates;
+                    refused = refused.saturating_add(dropped);
+                    false
+                } else {
+                    true
+                }
+            }
+        }
+    };
+
+    let published = if publish {
         let ciphertext = seal_doc_for_sync_v2(keys, vault_id, key_epoch, local_doc)?;
         let parent = match (own, own_accepted) {
             (Some(rev), a) if a.map_or(true, |(c, _)| rev.counter >= c) => rev.revision_hash()?,
@@ -761,7 +901,7 @@ pub fn sync_vault_v2(
             }
         }
         *counter = counter.saturating_add(1);
-        let rev = sign_revision_v2(
+        let mut rev = sign_revision_v2(
             &signer,
             vault_id,
             key_epoch,
@@ -770,7 +910,6 @@ pub fn sync_vault_v2(
             parent,
             ciphertext,
         )?;
-        let hash = rev.revision_hash()?;
         verify_revision_v2(&local_identity, &rev)?;
         // An entry under our id that does not verify must not outrank ours.
         state.revisions.retain(|r| {
@@ -778,12 +917,48 @@ pub fn sync_vault_v2(
                 || r.key_epoch != key_epoch
                 || is_trusted_revision(vault_id, &trusted, r)
         });
+        let not_stored =
+            || VaultError::Msg("this device's revision could not be stored".into());
         if !(state.upsert(rev.clone()) && state.revisions.contains(&rev)) {
-            return Err(VaultError::Msg(
-                "this device's revision could not be stored".into(),
-            ));
+            return Err(not_stored());
         }
-        accepted.record(device_id.to_string(), key_epoch, *counter, hash);
+        if above_limit(state)? {
+            // Rank above every other device, so the size rule keeps this one.
+            let highest = verified
+                .iter()
+                .filter(|r| r.device_id != device_id)
+                .map(|r| r.counter)
+                .max();
+            if let Some(highest) = highest.filter(|h| *counter <= *h) {
+                *counter = highest.saturating_add(1);
+                let raised = sign_revision_v2(
+                    &signer,
+                    vault_id,
+                    key_epoch,
+                    device_id,
+                    *counter,
+                    rev.parent_hash,
+                    rev.ciphertext.clone(),
+                )?;
+                verify_revision_v2(&local_identity, &raised)?;
+                if let Some(slot) = state.revisions.iter_mut().find(|r| **r == rev) {
+                    *slot = raised.clone();
+                }
+                rev = raised;
+            }
+            drop_unverified(state, key_epoch, &verified, Some(&rev));
+            let dropped = reduce_to_limit(state, Some(&rev), key_epoch, accepted)?;
+            refused = refused.saturating_add(dropped);
+            if !state.revisions.contains(&rev) {
+                return Err(not_stored());
+            }
+        }
+        accepted.record(
+            device_id.to_string(),
+            key_epoch,
+            *counter,
+            rev.revision_hash()?,
+        );
         true
     } else {
         false
@@ -833,7 +1008,10 @@ impl StoreSyncBufferV2 {
         let stored = match store.get(SECRET_SYNC_STATE_V2) {
             None => VaultSyncStateV2::default(),
             Some(bytes) if bytes.is_empty() => VaultSyncStateV2::default(),
-            Some(bytes) => decode_state_v2(&bytes).map_err(|e| e.to_string())?,
+            // The stored record may be above `MAX_SYNC_STATE`. Nothing is
+            // dropped for size here: `sync_vault_v2` applies the size rule
+            // later in the same sync, after revisions have been merged.
+            Some(bytes) => decode_stored_state_v2(&bytes).map_err(|e| e.to_string())?,
         };
         let accepted = match store.get(SECRET_SYNC_ACCEPTED_V2) {
             None => SyncAcceptedTableV2::default(),

@@ -468,15 +468,14 @@ impl VaultSessionV2 {
             ));
             if let Some(state_bytes) = store.get(SECRET_SYNC_STATE_V2) {
                 if !state_bytes.is_empty() {
-                    let mut state = crate::sync_v2::decode_state_v2(&state_bytes)
+                    let mut state = crate::sync_v2::decode_stored_state_v2(&state_bytes)
                         .map_err(|e| VaultError::Msg(e.to_string()))?;
                     if !state.transitions.iter().any(|t| t == &transition) {
                         state.transitions.push(transition);
                     }
-                    ops.push(StoreOp::put(
-                        SECRET_SYNC_STATE_V2,
-                        encode_sync_cbor(&state).map_err(|e| VaultError::Serde(e))?,
-                    ));
+                    let (_, bytes) = crate::sync_v2::keep_within_limit_v2(state)
+                        .map_err(|e| VaultError::Msg(e.to_string()))?;
+                    ops.push(StoreOp::put(SECRET_SYNC_STATE_V2, bytes));
                 }
             }
         }
