@@ -145,6 +145,9 @@ cargo run -q -p aegis-wasm-hash -- \
 # Delegate history manifest (D20): older delegates the UI may find a vault in.
 cp -f "$ROOT/delegates/vault-delegate/history.json" \
   "$UI_PUBLIC/aegis_vault_delegate.history.json"
+# VaultSync history (D24): earlier sync contracts the UI also reads and updates.
+cp -f "$ROOT/contracts/vault-sync/history.json" \
+  "$UI_PUBLIC/aegis_vault_sync.history.json"
 
 echo "==> Staged:"
 ls -la "$UI_PUBLIC"/*.wasm "$UI_PUBLIC"/*.hash.json "$UI_PUBLIC"/*.history.json 2>/dev/null || true

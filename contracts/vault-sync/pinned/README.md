@@ -11,6 +11,14 @@ silently move every vault to a new, empty sync contract. To prevent that,
 `scripts/build-wasm.sh` stages THIS file, not the fresh build, and warns when
 the fresh build differs.
 
-Changing the sync contract is a deliberate release step: it needs a migration
-plan for existing contracts (as delegates have D20), then replace this file and
-the hash above in one commit.
+Changing the sync contract is a deliberate release step, made in one commit:
+
+1. Prepend the outgoing contract's code hash and the last app version that
+   shipped it to `contracts/vault-sync/history.json`
+   (`{"version": "…", "code_hash_b58": "…"}`, newest first, append-only).
+2. Replace the pinned WASM file here.
+3. Update the code hash above.
+
+The UI then uses both addresses, so devices on the earlier and the new app
+version see each other's edits (`docs/CRYPTO-V2-DECISIONS.md` D24).
+`scripts/build-wasm.sh` refreshes the copy of the history in `ui/public/`.

@@ -10,11 +10,18 @@
  *
  * Contract instance id = blake3(code_hash || VaultSyncParams_cbor)
  * (matches freenet-stdlib ContractInstanceId::from_params_and_code).
+ *
+ * A new contract release therefore has a new address. A sync also reads and
+ * updates the earlier addresses in the history file (D24).
  */
 
 import { blake3 } from "@noble/hashes/blake3";
 import { bytesToHex } from "@noble/hashes/utils";
 import { leadingCborItem } from "./leadingCborItem";
+import {
+  parseVaultSyncHistory,
+  type EarlierVaultSyncContract,
+} from "./vaultSyncHistory";
 
 export type FreenetContractApi = {
   put: (req: unknown) => Promise<unknown>;
@@ -62,6 +69,31 @@ export async function loadVaultSyncArtifacts(): Promise<VaultSyncArtifacts> {
   const wasm = new Uint8Array(await wasmRes.arrayBuffer());
   artifactsCache = { codeHash, wasm, codeHashB58 };
   return artifactsCache;
+}
+
+/** Fetch and strictly parse `aegis_vault_sync.history.json`. Not cached. */
+export async function loadVaultSyncHistory(
+  currentCodeHash: Uint8Array,
+): Promise<EarlierVaultSyncContract[]> {
+  const url = new URL("aegis_vault_sync.history.json", location.href).href;
+  let json: unknown;
+  try {
+    const res = await fetch(url);
+    if (!res.ok) throw new Error(`status ${res.status}`);
+    json = await res.json();
+  } catch (e) {
+    const why = e instanceof Error ? e.message : String(e);
+    throw new Error(`vault-sync history: cannot load the file (${why})`);
+  }
+  return parseVaultSyncHistory(json, currentCodeHash);
+}
+
+/**
+ * True only if a failed Get says that the contract does not exist.
+ * freenet-stdlib 0.4.0 rejects with this message on a NotFound response.
+ */
+export function isContractNotFound(e: unknown): boolean {
+  return e instanceof Error && e.message === "Contract not found";
 }
 
 /** blake3(code_hash || params) → 32-byte instance id. */
@@ -178,10 +210,6 @@ export async function publishVaultSyncState(
     ContractType,
     WasmContractV1,
     PutRequest,
-    UpdateRequest,
-    UpdateData,
-    UpdateDataType,
-    StateUpdate,
     GetRequest,
   } = stdlib as {
     ContractKey: new (instance: Uint8Array, code?: Uint8Array) => {
@@ -202,10 +230,6 @@ export async function publishVaultSyncState(
       subscribe?: boolean,
       blocking?: boolean,
     ) => unknown;
-    UpdateRequest: new (key: unknown, update: unknown) => unknown;
-    UpdateData: new (t: unknown, body: unknown) => unknown;
-    UpdateDataType: { StateUpdate: unknown };
-    StateUpdate: new (state: number[]) => unknown;
     GetRequest: new (
       key: unknown,
       fetchContract?: boolean,
@@ -240,35 +264,8 @@ export async function publishVaultSyncState(
     }
   }
 
-  // The node stores the state locally at once but answers a Put/Update only
-  // after network routing finishes (46 s to 2 min observed on 0.2.162), while
-  // freenet-stdlib gives up on every request after a fixed 30 s. On that
-  // timeout, read the contract back: the node serves its local copy at once,
-  // and if it already holds exactly our state, the publish succeeded.
-  const confirmLocal = async (e: unknown): Promise<void> => {
-    if (!(e instanceof Error) || e.message !== "Request timeout") throw e;
-    let held: Uint8Array;
-    try {
-      const resp = await api.get(new GetRequest(key, false, false, false));
-      const st = resp.state ?? [];
-      held = st instanceof Uint8Array ? st : new Uint8Array(st);
-    } catch {
-      throw e;
-    }
-    if (!bytesEqual(held, stateCbor)) throw e;
-    console.log("[aegis/vault-sync] node holds our state; network confirmation still pending");
-  };
-
   if (exists) {
-    const update = new UpdateData(
-      UpdateDataType.StateUpdate,
-      new StateUpdate(stateArr),
-    );
-    let pending = false;
-    await api.update(new UpdateRequest(key, update)).catch(async (e: unknown) => {
-      await confirmLocal(e);
-      pending = true;
-    });
+    const pending = await sendUpdate(api, key, stateCbor);
     console.log("[aegis/vault-sync] updated", instanceB58.slice(0, 12) + "…");
     return { instanceB58, didPut: false, pending };
   }
@@ -283,11 +280,138 @@ export async function publishVaultSyncState(
   await api
     .put(new PutRequest(container, stateArr, new RelatedContractsT([]), true, false))
     .catch(async (e: unknown) => {
-      await confirmLocal(e);
+      await confirmLocal(api, key, stateCbor, e);
       pending = true;
     });
   console.log("[aegis/vault-sync] put", instanceB58.slice(0, 12) + "…");
   return { instanceB58, didPut: true, pending };
+}
+
+/**
+ * The node stores the state locally at once but answers a Put/Update only
+ * after network routing finishes (46 s to 2 min observed on 0.2.162), while
+ * freenet-stdlib gives up on every request after a fixed 30 s. On that
+ * timeout, read the contract back: the node serves its local copy at once,
+ * and if it already holds exactly our state, the publish succeeded.
+ * Otherwise rethrows `e`.
+ */
+async function confirmLocal(
+  api: FreenetContractApi,
+  key: unknown,
+  stateCbor: Uint8Array,
+  e: unknown,
+): Promise<void> {
+  if (!(e instanceof Error) || e.message !== "Request timeout") throw e;
+  const stdlib = await import("@freenetorg/freenet-stdlib");
+  const { GetRequest } = stdlib as {
+    GetRequest: new (
+      key: unknown,
+      fetchContract?: boolean,
+      subscribe?: boolean,
+      blockingSubscribe?: boolean,
+    ) => unknown;
+  };
+  let held: Uint8Array;
+  try {
+    const resp = await api.get(new GetRequest(key, false, false, false));
+    held = toBytes(resp.state);
+  } catch {
+    throw e;
+  }
+  if (!bytesEqual(held, stateCbor)) throw e;
+  console.log("[aegis/vault-sync] node holds our state; network confirmation still pending");
+}
+
+/** Update(State) at `key`. Resolves to true if network confirmation is pending. */
+async function sendUpdate(
+  api: FreenetContractApi,
+  key: unknown,
+  stateCbor: Uint8Array,
+): Promise<boolean> {
+  const stdlib = await import("@freenetorg/freenet-stdlib");
+  const { UpdateRequest, UpdateData, UpdateDataType, StateUpdate } = stdlib as {
+    UpdateRequest: new (key: unknown, update: unknown) => unknown;
+    UpdateData: new (t: unknown, body: unknown) => unknown;
+    UpdateDataType: { StateUpdate: unknown };
+    StateUpdate: new (state: number[]) => unknown;
+  };
+  const update = new UpdateData(
+    UpdateDataType.StateUpdate,
+    new StateUpdate(toNumArr(stateCbor)),
+  );
+  let pending = false;
+  await api.update(new UpdateRequest(key, update)).catch(async (e: unknown) => {
+    await confirmLocal(api, key, stateCbor, e);
+    pending = true;
+  });
+  return pending;
+}
+
+/** Contract key of this vault's sync contract under an earlier code hash. */
+async function earlierContractKey(
+  codeHash: Uint8Array,
+  paramsCbor: Uint8Array,
+): Promise<unknown> {
+  const stdlib = await import("@freenetorg/freenet-stdlib");
+  const { ContractKey } = stdlib as {
+    ContractKey: new (instance: Uint8Array, code?: Uint8Array) => unknown;
+  };
+  return new ContractKey(contractInstanceId(codeHash, paramsCbor), codeHash);
+}
+
+type EarlierRead =
+  | { kind: "absent" }
+  /** The Get failed, so it is unknown whether the contract exists. */
+  | { kind: "unknown" }
+  /** The contract exists, but its state cannot be read. */
+  | { kind: "unreadable" }
+  | { kind: "state"; state: Uint8Array };
+
+/** Read one earlier address. Never rejects. */
+async function readEarlierVaultSync(
+  api: FreenetContractApi,
+  contract: EarlierVaultSyncContract,
+  paramsCbor: Uint8Array,
+): Promise<EarlierRead> {
+  const label = `[aegis/vault-sync] earlier contract (${contract.version})`;
+  let st: number[] | Uint8Array | undefined;
+  try {
+    const key = await earlierContractKey(contract.codeHash, paramsCbor);
+    const stdlib = await import("@freenetorg/freenet-stdlib");
+    const { GetRequest } = stdlib as {
+      GetRequest: new (
+        key: unknown,
+        fetchContract?: boolean,
+        subscribe?: boolean,
+        blockingSubscribe?: boolean,
+      ) => unknown;
+    };
+    st = (await api.get(new GetRequest(key, false, false, false))).state;
+  } catch (e) {
+    if (isContractNotFound(e)) return { kind: "absent" };
+    console.log(`${label}: get failed:`, e);
+    return { kind: "unknown" };
+  }
+  try {
+    return { kind: "state", state: leadingCborItem(st ?? []) };
+  } catch (e) {
+    console.log(`${label}: unreadable state:`, e);
+    return { kind: "unreadable" };
+  }
+}
+
+/**
+ * Update an earlier address where a contract was found. Never a Put: an earlier
+ * contract is not created again.
+ */
+async function updateEarlierVaultSync(
+  api: FreenetContractApi,
+  contract: EarlierVaultSyncContract,
+  paramsCbor: Uint8Array,
+  stateCbor: Uint8Array,
+): Promise<void> {
+  const key = await earlierContractKey(contract.codeHash, paramsCbor);
+  await sendUpdate(api, key, stateCbor);
 }
 
 export function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
@@ -312,6 +436,11 @@ export async function freenetVaultSyncRoundTrip(
     sync_params?: number[] | Uint8Array;
     message?: string;
   }>,
+  opts?: {
+    /** Parsed JSON of a history file, for tests. Goes through the same strict
+     *  parser. Default: load the staged file. */
+    history?: unknown;
+  },
 ): Promise<string> {
   // Probe with empty remote to get params (requires unlocked vault)
   const probe = await syncFn(new Uint8Array(0));
@@ -329,29 +458,71 @@ export async function freenetVaultSyncRoundTrip(
     return `local ${probe.action}: ${probe.detail} (${probe.remote_revisions ?? 0} rev) — no owner key for mesh`;
   }
 
-  const { state: remote, found } = await getRemoteVaultSyncStateFound(api, params);
-  // Re-sync merging real remote (if any)
-  const merged =
-    remote.length > 0 ? await syncFn(remote) : probe;
-  if (merged.type === "error") {
-    throw new Error(merged.message ?? "sync merge failed");
+  // Loaded before any node request, so that a bad history sends nothing.
+  const { codeHash } = await loadVaultSyncArtifacts();
+  const history =
+    opts?.history === undefined
+      ? await loadVaultSyncHistory(codeHash)
+      : parseVaultSyncHistory(opts.history, codeHash);
+
+  // All Gets are sent together: a slow address does not delay the others.
+  const [{ state: remote, found }, earlier] = await Promise.all([
+    getRemoteVaultSyncStateFound(api, params),
+    Promise.all(
+      history.map(async (contract) => ({
+        contract,
+        read: await readEarlierVaultSync(api, contract, params),
+      })),
+    ),
+  ]);
+  let readFailed = earlier.some(
+    ({ read }) => read.kind === "unknown" || read.kind === "unreadable",
+  );
+
+  // Successful answers in call order. Merge earlier states first, then current.
+  const answers = [probe];
+  for (const { contract, read } of earlier) {
+    if (read.kind !== "state" || read.state.length === 0) continue;
+    const label = `[aegis/vault-sync] earlier contract (${contract.version}): merge failed:`;
+    try {
+      const answer = await syncFn(read.state);
+      if (answer.type === "synced") {
+        answers.push(answer);
+        continue;
+      }
+      console.log(label, answer.message ?? answer.type);
+    } catch (e) {
+      console.log(label, e);
+    }
+    readFailed = true;
   }
-  if (merged.type !== "synced") {
-    throw new Error(`unexpected merge response: ${merged.type}`);
+  if (remote.length > 0) {
+    const answer = await syncFn(remote);
+    if (answer.type === "error") {
+      throw new Error(answer.message ?? "sync merge failed");
+    }
+    if (answer.type !== "synced") {
+      throw new Error(`unexpected merge response: ${answer.type}`);
+    }
+    answers.push(answer);
   }
+  const merged = answers[answers.length - 1]!;
+  const unreadNote = readFailed ? " · an older copy of this vault was not read" : "";
 
   const state = toBytes(merged.contract_state);
   const paramsFinal = toBytes(merged.sync_params);
   if (state.length === 0 || paramsFinal.length === 0) {
-    return `${merged.action}: ${merged.detail} (${merged.remote_revisions} rev) — nothing to publish`;
+    return `${merged.action}: ${merged.detail} (${merged.remote_revisions} rev) — nothing to publish${unreadNote}`;
   }
 
   // The probe (empty remote) already folds local changes into the delegate's
-  // persistent sync buffer and reports "pushed"; the merge call then sees them
+  // persistent sync buffer and reports "pushed"; a later call then sees them
   // as present and says "up_to_date". Report the step that did the work.
   const shown =
-    merged.action === "up_to_date" && probe.action && probe.action !== "up_to_date"
-      ? probe
+    merged.action === "up_to_date"
+      ? ([...answers]
+          .reverse()
+          .find((a) => a.action && a.action !== "up_to_date") ?? merged)
       : merged;
 
   const { instanceB58, didPut, pending } = await publishVaultSyncState(
@@ -360,10 +531,34 @@ export async function freenetVaultSyncRoundTrip(
     state,
     { exists: found },
   );
+
+  let publishFailed = false;
+  for (const { contract, read } of earlier) {
+    if (read.kind === "absent") continue;
+    if (read.kind === "unknown") {
+      publishFailed = true;
+      continue;
+    }
+    try {
+      await updateEarlierVaultSync(api, contract, params, state);
+    } catch (e) {
+      console.log(
+        `[aegis/vault-sync] earlier contract (${contract.version}): update failed:`,
+        e,
+      );
+      publishFailed = true;
+    }
+  }
+  const unpublishedNote = publishFailed
+    ? " · devices on earlier app versions do not have these changes yet"
+    : "";
+
   const ownerShort = shortOwnerId(ownerVk);
   return (
     `${shown.action}: ${shown.detail} (${merged.remote_revisions} rev) · ` +
-    `mesh ${didPut ? "put" : "update"}${pending ? " (stored on this node; network still confirming)" : ""} · owner ${ownerShort}… · id ${instanceB58.slice(0, 10)}…`
+    `mesh ${didPut ? "put" : "update"}${pending ? " (stored on this node; network still confirming)" : ""} · owner ${ownerShort}… · id ${instanceB58.slice(0, 10)}…` +
+    unreadNote +
+    unpublishedNote
   );
 }
 

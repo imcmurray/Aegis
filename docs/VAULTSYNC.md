@@ -28,9 +28,9 @@ Master passphrase → WrapKek → RootSecret (memory-only)
 
 1. Unlock vault (delegate).
 2. `SyncWithRemote` (may start with empty remote) → `contract_state`, `sync_params`, `owner_verifying_key`.
-3. `Get` contract for that instance id (miss = first device).
-4. `SyncWithRemote` again with remote bytes if any → merge.
-5. `Put` (first) or `Update(State)` (later) with new `contract_state`.
+3. `Get` contract for that instance id (miss = first device), and for the same params under each earlier code hash in `contracts/vault-sync/history.json`.
+4. `SyncWithRemote` again with remote bytes if any → merge: earlier addresses first, then the current one.
+5. `Put` (first) or `Update(State)` (later) with new `contract_state`, then `Update(State)` only, never `Put`, to each earlier address where a contract was found. A failure at an earlier address is reported in the result and does not stop the sync (D24).
 
 A reader decodes only the leading CBOR item of the remote state. The item may be at most 16 MiB, and bytes after it are ignored. Step 5 publishes the re-encoded state, also when nothing else changed.
 

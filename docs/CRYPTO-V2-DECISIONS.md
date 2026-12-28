@@ -509,6 +509,21 @@ Unlock of an existing envelope does not re-apply this policy.
 
 **Not changed.** Crypto suites, persisted vault formats, the session token format, `IPC_VERSION`, `contracts/**` and the CLI protocol. The delegate WASM hash changes.
 
+### D24 — Sync with earlier vault-sync contract addresses
+
+**Problem.** A sync contract's address is `blake3(code_hash || params)`, so a release with a new contract moves it, while devices on an earlier app version stay at the earlier address. The params are the same for both, and signed revisions do not name the contract, so a state from one address can be merged and published at the other.
+
+**Design.**
+
+- `contracts/vault-sync/history.json` is a committed, append-only manifest (newest first) of previously released sync contracts: `version` (last app version that shipped it) and `code_hash_b58`. `scripts/build-wasm.sh` copies it to `ui/public/aegis_vault_sync.history.json`. It is parsed strictly: a missing or malformed file stops the sync before any node request.
+- **Read.** The UI sends the Gets for the current address and every earlier one together. It merges the earlier states first, in manifest order, then the current one.
+- **Publish.** The current address first (Put or Update, as before), then the same state as an Update to each earlier address where a contract was found.
+- **Update only.** An earlier contract is never sent a Put, so one that does not exist is not created.
+- **Failures.** A failure at an earlier address does not stop the sync. The summary says that an older copy was not read, or that devices on earlier app versions do not have the changes yet. A failed Get other than "not found" leaves existence unknown, so that address gets no Update. Failures at the current address are handled as before.
+- Nothing is deleted. An entry is dropped from the manifest only by a deliberate later release.
+
+**Not changed.** Crypto suites, persisted record formats, wire formats, the pinned contract WASM, `IPC_VERSION` and the CLI protocol. The manifest is empty until the contract changes.
+
 ### Phase 2 / PR D (2026-09-06) — Core suite + envelopes
 
 Landed in `common/src/crypto/`. **Not** wired into `VaultSession::create` or import (Phase 5).

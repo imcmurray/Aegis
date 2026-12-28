@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- Sync also reads and updates the earlier vault-sync contract addresses listed in `contracts/vault-sync/history.json`, so devices on earlier and newer app versions see each other's edits after a contract change. The list is empty today.
+
 ## [2.1.1] - 2026-12-27
 
 **Replace memorable passphrases generated before 2.1.1.** Earlier versions picked from a list of 36 words, so those passphrases are much easier to guess than they look. This includes a vault passphrase that came from the generator. Updating the app does not change them: generate a new one and set it yourself.

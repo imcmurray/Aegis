@@ -25,6 +25,7 @@ COPIED = (
     "contracts/vault-sync/pinned/aegis_vault_sync.wasm",
     "contracts/link-drop/pinned/aegis_link_drop.wasm",
     "delegates/vault-delegate/history.json",
+    "contracts/vault-sync/history.json",
 )
 
 PACKAGES = {
@@ -434,6 +435,10 @@ class StagingTest(ScriptCase):
         self.assertEqual(
             (public / "aegis_vault_delegate.history.json").read_bytes(),
             (box.repo / "delegates/vault-delegate/history.json").read_bytes(),
+        )
+        self.assertEqual(
+            (public / "aegis_vault_sync.history.json").read_bytes(),
+            (box.repo / "contracts/vault-sync/history.json").read_bytes(),
         )
         self.assertTrue((public / "browser-wasm/stand-in.js").is_file())
 
